@@ -1,0 +1,10 @@
+[package]
+name = "system-collector"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum = "0.8"
+serde_json = "1"
+sysinfo = "0.33"
+tokio = { version = "1", features = ["full"] }

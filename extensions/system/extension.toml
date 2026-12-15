@@ -1,0 +1,18 @@
+id = "system"
+module = "widgets.js"
+executable = "../../target/debug/system-collector"
+
+[[widgets]]
+id = "overview"
+element = "system-overview"
+query = "snapshot"
+
+[[widgets]]
+id = "cpu"
+element = "system-cpu"
+query = "snapshot"
+
+[[widgets]]
+id = "memory"
+element = "system-memory"
+query = "snapshot"

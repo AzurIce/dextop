@@ -1,0 +1,5 @@
+/target
+/node_modules
+/web/main.js
+/extensions/system/widgets.js
+/.checks

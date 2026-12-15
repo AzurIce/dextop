@@ -1,0 +1,21 @@
+extensions = ["extensions/system"]
+
+[instances.local]
+extension = "system"
+transport = "process"
+
+[[widgets]]
+id = "summary"
+instance = "local"
+widget = "overview"
+
+[[widgets]]
+id = "processor"
+instance = "local"
+widget = "cpu"
+config = { title = "处理器" }
+
+[[widgets]]
+id = "memory"
+instance = "local"
+widget = "memory"

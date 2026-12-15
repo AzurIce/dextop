@@ -1,0 +1,17 @@
+* { box-sizing: border-box }
+html { min-height: 100%; background: radial-gradient(ellipse at 24% 0%,#10232d,transparent 58%),#0a1019; color-scheme:dark }
+body { max-width: 1140px; margin: auto; padding: clamp(24px,6vh,72px) 28px; color:#edf4fb; font: 14px/1.5 Inter,Arial,"Noto Sans CJK SC",sans-serif; font-variant-numeric:tabular-nums }
+header { display:flex; align-items:center; gap:14px; margin-bottom:32px }
+h1 { margin:0; font-size:24px; letter-spacing:.04em; flex:none }
+aside { margin-left:auto; color:#aab9ca; font-size:13px; text-align:right; overflow-wrap:anywhere }
+aside:before { content:""; display:inline-block; width:7px; height:7px; background:currentColor; border-radius:50%; margin:0 9px 2px; box-shadow:0 0 0 4px color-mix(in srgb,currentColor 10%,transparent) }
+aside.ok { color:#63e6c6 }
+aside.error { color:#ffb381 }
+main { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px }
+@media(max-width:760px){
+  main { grid-template-columns:minmax(0,1fr); gap:14px }
+  body { padding:22px 14px }
+  header { margin-bottom:22px; gap:10px }
+  h1 { font-size:20px }
+  header svg { flex:none; width:31px }
+}
