@@ -18,17 +18,30 @@ interface Panel extends HTMLElement {
 }
 
 const indicator = document.querySelector("aside")!
-const states = new Map<string, string>()
-let recoveredUntil = 0
+const states = new Map<string, string | undefined>()
+let recoveryTimer: number | undefined
 
 function status(key: string, error = "") {
-  if (states.get(key) && !error) recoveredUntil = Date.now() + 5000
+  const recovered = states.get(key) && !error
   states.set(key, error)
+  if (recovered) {
+    window.clearTimeout(recoveryTimer)
+    recoveryTimer = window.setTimeout(() => {
+      recoveryTimer = undefined
+      renderStatus()
+    }, 5000)
+  }
+  renderStatus()
+}
+
+function renderStatus() {
   const failed = [...states].filter(([, message]) => message)
-  indicator.className = failed.length ? "error" : "ok"
-  indicator.textContent = failed.length
+  indicator.classList.toggle("error", failed.length > 0)
+  const message = failed.length
     ? failed.map(([name, message]) => `${name} · ${message}`).join(" / ")
-    : Date.now() < recoveredUntil ? "已恢复 · 实时更新" : "自动更新中"
+    : [...states.values()].includes(undefined) ? "正在连接"
+    : recoveryTimer ? "已恢复 · 自动更新中" : "自动更新中"
+  if (indicator.textContent !== message) indicator.textContent = message
 }
 
 async function poll(key: string, panels: Panel[]) {
@@ -68,6 +81,7 @@ async function start() {
   }
   if (!groups.size) throw Error("未配置组件")
   for (const [key, {panels, interval}] of groups) {
+    states.set(key, undefined)
     let running = false
     let timer: number | undefined
     async function refresh() {

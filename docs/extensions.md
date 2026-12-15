@@ -127,7 +127,7 @@ HTTP 实例可设置 `refresh_ms = 30000`，取值 900 至 2147483647 毫秒，�
 
 ## 前端消费
 
-`GET /api/widgets` 返回公开布局数组，每项如 `{"id":"local-cpu","instance":"local","query":"snapshot","element":"system-cpu","module":"/modules/system.js","refresh_ms":1000,"full_width":false,"config":{"title":"本机处理器"}}`。宿主动态 import 对应入口，创建元素，写入 `id`、`config` 和 `instance`，挂载后仅在页面可见时按 refresh_ms（默认 1000 毫秒）按实例与查询分组拉取一次，并设置各元素的 `data`。隐藏时暂停后续轮询，恢复可见时继续，已有请求可正常完成。组件无需自行联网。以下为说明属性的最小模块示意，实际实现见 [widgets.ts](../extensions/system/widgets.ts)。
+`GET /api/widgets` 返回公开布局数组，每项如 `{"id":"local-cpu","instance":"local","query":"snapshot","element":"system-cpu","module":"/modules/system.js","refresh_ms":1000,"full_width":false,"config":{"title":"本机处理器"}}`。宿主动态 import 对应入口，创建元素，写入 `id`、`config` 和 `instance`，挂载后仅在页面可见时按 refresh_ms（默认 1000 毫秒）按实例与查询分组拉取一次，并设置各元素的 `data`。隐藏时暂停后续轮询，恢复可见时继续，已有请求可正常完成。组件无需自行联网。宿主布局采用 12 列网格，默认组件占 6 列，视口宽度不超过 760px 时占整行。组件可在 `:host` 上设置 `--panel-columns`（如 `span 4`）指定 grid-column，实例的 `full_width = true` 优先。以下为说明属性的最小模块示意，实际实现见 [widgets.ts](../extensions/system/widgets.ts)。
 
 ```js
 customElements.define("system-cpu", class extends HTMLElement {
@@ -139,4 +139,4 @@ customElements.define("system-cpu", class extends HTMLElement {
 })
 ```
 
-system 组件校验字段，并在浏览器时间与采样时间相差超过 5 秒时抛出过期提示。需保持两端时钟同步。断线或异常时保留最后有效值，宿主继续重试并在成功后显示恢复状态。曲线按采样时间绘制，超过 2.5 秒的缺口留空，不补造历史。
+system 组件校验字段，并在浏览器时间与采样时间相差超过 5 秒时抛出过期提示。需保持两端时钟同步。断线或异常时保留最后有效值，宿主继续重试并在成功后显示恢复状态。点击 CPU 或内存读数可查看当前页面最近 60 秒的均值、峰值与趋势。至少两个样本后才画曲线，横轴覆盖保留样本的实际时间范围，纵轴固定为 0–100%，超过 2.5 秒的缺口留空，不补造历史。
