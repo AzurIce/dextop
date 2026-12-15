@@ -1,3 +1,4 @@
+mod services;
 use axum::{Json, Router, routing::get};
 use serde_json::{Value, json};
 use std::{
@@ -9,16 +10,18 @@ use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, System};
 
 struct Collector {
     system: System,
+    profiler: services::Profiler,
     previous: Option<(Instant, Value)>,
 }
 
 impl Collector {
-    async fn new() -> Self {
+    async fn new(config: services::Config) -> Self {
         let mut system = System::new();
         system.refresh_cpu_usage();
         tokio::time::sleep(MINIMUM_CPU_UPDATE_INTERVAL).await;
         Self {
             system,
+            profiler: services::Profiler::new(config),
             previous: None,
         }
     }
@@ -31,13 +34,14 @@ impl Collector {
         }
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
-        let value = json!({
+        let mut value = json!({
             "sampled_at_ms": SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis(),
             "host": System::host_name(),
             "cpu_percent": self.system.global_cpu_usage(),
             "memory_used_bytes": self.system.used_memory(),
             "memory_total_bytes": self.system.total_memory()
         });
+        self.profiler.append(&mut value, self.system.cpus().len());
         self.previous = Some((Instant::now(), value.clone()));
         value
     }
@@ -68,7 +72,10 @@ impl Backend {
                 {
                     return invalid();
                 }
-                *self = Self::Ready(Box::new(Collector::new().await));
+                let Some(config) = services::Config::parse(&params["config"]) else {
+                    return invalid();
+                };
+                *self = Self::Ready(Box::new(Collector::new(config).await));
                 json!({"queries":["snapshot"]})
             }
             "query" if let Self::Ready(collector) = self => {
@@ -108,7 +115,7 @@ async fn main() -> io::Result<()> {
         }
         [flag, port] if flag == "--http" => {
             let port = port.parse::<u16>().map_err(io::Error::other)?;
-            let shared = Arc::new(Mutex::new(Collector::new().await));
+            let shared = Arc::new(Mutex::new(Collector::new(Default::default()).await));
             let app = Router::new().route(
                 "/snapshot",
                 get(move || async move { Json(shared.lock().unwrap().snapshot()) }),

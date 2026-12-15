@@ -1,0 +1,14 @@
+# 用此表替换原 [instances.local]，不要同时保留 config = {}。
+[instances.local]
+extension = "system"
+transport = "process"
+config.services = [
+  { group = "站点与代理", unit = "caddy.service", name = "Caddy（共享）" },
+  { group = "站点与代理", unit = "universalis-proxy.service", name = "Universalis Proxy" },
+  { group = "站点与代理", unit = "icexiv-db.service", name = "IceXIV DB" },
+  { group = "统计与看板", unit = "analytics.service", name = "Analytics" },
+  { group = "统计与看板", unit = "dextop.service", name = "Dextop" },
+  { group = "系统服务", unit = "tailscaled.service", name = "Tailscale" },
+  { group = "系统服务", unit = "docker.service", name = "Docker（守护进程）" },
+  { group = "系统服务", unit = "containerd.service", name = "containerd" },
+]

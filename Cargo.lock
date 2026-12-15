@@ -237,8 +237,11 @@ name = "dextop-system"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "rustix",
+ "serde",
  "serde_json",
  "sysinfo",
+ "tempfile",
  "tokio",
 ]
 
