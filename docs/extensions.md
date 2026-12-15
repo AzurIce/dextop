@@ -47,10 +47,13 @@ target/debug/dextop ext inspect target/demo.dext
 
 ## 同时使用两个实例
 
-以下仅展示布局，另需为对应摘要授予 frontend 和 process。`local` 启动随包进程，`office` 连接已有兼容服务。新增实例时先声明新的 `[instances.名字]`，再追加 `[[widgets]]` 并指向该名字。每个 HTTP 实例按查询名预设完整 URL。
+以下仅展示布局，另需为对应摘要授予 frontend 和 process。`local` 启动随包进程，`office` 连接已有兼容服务。新增实例时先声明新的 `[instances.名字]`，再追加 `[[widgets]]` 并指向该名字。每个 HTTP 实例按查询名预设完整 URL。任一实例可设置 `full_width = true` 使其每个组件各占整行。
 
 ```toml
 extensions = ["dist/system.dext"]
+
+[access]
+mode = "loopback" # 仅限可信单机开发
 
 [instances.local]
 extension = "system"
@@ -79,7 +82,7 @@ config = { title = "服务端处理器" }
 
 ## 获取数据
 
-浏览器使用 `GET /api/data/{instance}/{query}`。只允许组件实际绑定的组合，其他组合返回 404。客户端没有指定 URL、参数或程序的入口。每个实例串行执行，按查询名缓存成功或失败结果 900 ms，同一时间的同名请求共享采样。单次上游操作限时 3 秒（不含等待实例锁），响应上限 1 MiB。失败返回 502 和 `{"error":"采样超时"}` 或通用数据源错误。
+浏览器使用 `GET /api/data/{instance}/{query}`。浏览器请求来自同源，脚本客户端请带 `X-Dextop: 1`，该标记用于防止跨站触发采样，认证仍由宿主统一执行。只允许组件实际绑定的组合，其他组合返回 404。客户端没有指定 URL、参数或程序的入口。每个实例串行执行，按查询名默认缓存成功或失败结果 900 ms，同一时间的同名请求共享采样。单次上游操作限时 3 秒（不含等待实例锁），响应上限 1 MiB。失败返回 502 和 `{"error":"采样超时"}` 或通用数据源错误。
 
 ### process 进程协议
 
@@ -106,6 +109,8 @@ config = { title = "服务端处理器" }
 
 ### HTTP 服务
 
+HTTP 实例可设置 `refresh_ms = 30000`，取值 900 至 2147483647 毫秒，控制浏览器轮询和宿主每个查询的最短缓存时间，从上次完成时计起。隐藏页面不轮询。需要认证时设置 `bearer_token_env = "ANALYTICS_READ_TOKEN"` 等环境变量名，宿主启动时读取，缺失、空值或不合法时拒绝启动。令牌使用 ASCII 字母数字和 `-._~+/=`。该实例所有 URL 必须同源，使用 HTTPS 或明文回环字面地址 127.0.0.1、[::1]。URL 禁止内嵌账号密码或片段。宿主只给对应实例的固定 GET 请求添加 Authorization Bearer 头。上游必须可信，禁止记录或返回凭据。宿主拒绝 JSON 中直接回显令牌的响应，无法防止恶意上游变换编码后泄露数据。
+
 独立常驻服务由外部管理，宿主不会向它发送生命周期请求，也不会启动或关闭它。宿主对配置的 HTTP(S) URL 发 GET，禁用自动重定向和环境代理。服务需返回 2xx 和 JSON 正文。正文与 process 的 `result` 及宿主成功响应一致。system 的 `snapshot` 示例如下。
 
 ```json
@@ -122,7 +127,7 @@ config = { title = "服务端处理器" }
 
 ## 前端消费
 
-`GET /api/widgets` 返回公开布局数组，每项如 `{"id":"local-cpu","instance":"local","query":"snapshot","element":"system-cpu","module":"/modules/system.js","config":{"title":"本机处理器"}}`。宿主动态 import 对应入口，创建元素，写入 `id`、`config` 和 `instance`，挂载后仅在页面可见时约每秒按实例与查询分组拉取一次，并设置各元素的 `data`。隐藏时暂停后续轮询，恢复可见时继续，已有请求可正常完成。组件无需自行联网。以下为说明属性的最小模块示意，实际实现见 [widgets.ts](../extensions/system/widgets.ts)。
+`GET /api/widgets` 返回公开布局数组，每项如 `{"id":"local-cpu","instance":"local","query":"snapshot","element":"system-cpu","module":"/modules/system.js","refresh_ms":1000,"full_width":false,"config":{"title":"本机处理器"}}`。宿主动态 import 对应入口，创建元素，写入 `id`、`config` 和 `instance`，挂载后仅在页面可见时按 refresh_ms（默认 1000 毫秒）按实例与查询分组拉取一次，并设置各元素的 `data`。隐藏时暂停后续轮询，恢复可见时继续，已有请求可正常完成。组件无需自行联网。以下为说明属性的最小模块示意，实际实现见 [widgets.ts](../extensions/system/widgets.ts)。
 
 ```js
 customElements.define("system-cpu", class extends HTMLElement {

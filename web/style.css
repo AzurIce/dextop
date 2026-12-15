@@ -8,6 +8,7 @@ aside:before { content:""; display:inline-block; width:7px; height:7px; backgrou
 aside.ok { color:#63e6c6 }
 aside.error { color:#ffb381 }
 main { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px }
+main > .full-width { grid-column:1/-1; min-width:0 }
 @media(max-width:760px){
   main { grid-template-columns:minmax(0,1fr); gap:14px }
   body { padding:22px 14px }

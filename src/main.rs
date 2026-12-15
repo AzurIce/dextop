@@ -1,3 +1,4 @@
+mod access;
 mod package;
 mod process;
 mod source;
@@ -10,7 +11,7 @@ use axum::{
     routing::get,
 };
 use package::Package;
-use reqwest::{Client, Url, redirect::Policy};
+use reqwest::{Client, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use source::{Instance, Source};
@@ -29,6 +30,7 @@ use tokio::sync::Mutex;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    access: access::Access,
     #[serde(default)]
     trust: HashMap<String, Grant>,
     extensions: Vec<PathBuf>,
@@ -38,11 +40,13 @@ struct Config {
 #[derive(Deserialize)]
 struct Binding {
     extension: String,
+    #[serde(default)]
+    full_width: bool,
     #[serde(flatten)]
     transport: Transport,
 }
 #[derive(Deserialize)]
-#[serde(tag = "transport", rename_all = "lowercase")]
+#[serde(tag = "transport", rename_all = "lowercase", deny_unknown_fields)]
 enum Transport {
     Process {
         #[serde(default)]
@@ -50,6 +54,8 @@ enum Transport {
     },
     Http {
         urls: HashMap<String, String>,
+        bearer_token_env: Option<String>,
+        refresh_ms: Option<u32>,
     },
 }
 #[derive(Deserialize)]
@@ -115,13 +121,7 @@ fn load_with_idle(config: Config, idle: Duration) -> Result<(Router, Arc<Registr
         let module = axum::body::Bytes::copy_from_slice(pkg.module());
         app = app.route(
             &format!("/modules/{}.js", ext.id),
-            get((
-                [
-                    (header::CONTENT_TYPE, "text/javascript"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                module,
-            )),
+            get(([(header::CONTENT_TYPE, "text/javascript")], module)),
         );
         extensions.insert(ext.id.clone(), (grant, pkg));
     }
@@ -152,7 +152,12 @@ fn load_with_idle(config: Config, idle: Duration) -> Result<(Router, Arc<Registr
             .iter()
             .find(|d| d.id == w.widget)
             .context("unknown widget")?;
-        if let Transport::Http { urls } = &binding.transport {
+        let mut interval = 1000;
+        if let Transport::Http {
+            urls, refresh_ms, ..
+        } = &binding.transport
+        {
+            interval = refresh_ms.unwrap_or(interval);
             ensure!(
                 urls.contains_key(&def.query),
                 "missing URL for {}",
@@ -170,7 +175,9 @@ fn load_with_idle(config: Config, idle: Duration) -> Result<(Router, Arc<Registr
             "element":def.element,
             "instance":w.instance,
             "query":def.query,
-            "config":w.config
+            "config":w.config,
+            "refresh_ms":interval,
+            "full_width":binding.full_width
         }));
     }
     for (name, binding) in &config.instances {
@@ -194,18 +201,16 @@ fn load_with_idle(config: Config, idle: Duration) -> Result<(Router, Arc<Registr
                     required,
                 )?))
             }
-            Transport::Http { urls } => {
-                let mut parsed = HashMap::new();
-                for (key, address) in urls {
-                    let url = Url::parse(address)?;
-                    ensure!(matches!(url.scheme(), "http" | "https"), "invalid scheme");
-                    parsed.insert(key.clone(), url);
-                }
-                Source::Http {
-                    client: client.clone(),
-                    urls: parsed,
-                }
-            }
+            Transport::Http {
+                urls,
+                bearer_token_env,
+                refresh_ms,
+            } => Source::http(
+                client.clone(),
+                urls,
+                bearer_token_env.as_deref(),
+                *refresh_ms,
+            )?,
         };
         registry.instances.insert(
             name.clone(),
@@ -238,22 +243,13 @@ fn load_with_idle(config: Config, idle: Duration) -> Result<(Router, Arc<Registr
 async fn data(
     State(registry): State<Arc<Registry>>,
     Path(key): Path<(String, String)>,
-) -> (
-    StatusCode,
-    [(header::HeaderName, &'static str); 1],
-    Json<Value>,
-) {
-    let headers = [(header::CACHE_CONTROL, "no-store")];
+) -> (StatusCode, Json<Value>) {
     if !registry
         .allowed
         .get(&key.0)
         .is_some_and(|queries| queries.contains(&key.1))
     {
-        return (
-            StatusCode::NOT_FOUND,
-            headers,
-            Json(json!({"error":"未知查询"})),
-        );
+        return (StatusCode::NOT_FOUND, Json(json!({"error":"未知查询"})));
     }
     // A disconnected HTTP client must not leave half a frame in the session.
     let result = tokio::spawn(async move {
@@ -262,12 +258,8 @@ async fn data(
     .await
     .unwrap_or(Err("数据源不可用或响应无效"));
     match result {
-        Ok(value) => (StatusCode::OK, headers, Json(value)),
-        Err(message) => (
-            StatusCode::BAD_GATEWAY,
-            headers,
-            Json(json!({"error":message})),
-        ),
+        Ok(value) => (StatusCode::OK, Json(value)),
+        Err(message) => (StatusCode::BAD_GATEWAY, Json(json!({"error":message}))),
     }
 }
 
@@ -311,9 +303,17 @@ async fn main() -> Result<()> {
             "usage: dextop [CONFIG.toml] | dextop ext pack DIR OUTPUT.dext | dextop ext inspect DIR_OR_FILE"
         ),
     };
-    let (app, registry) = load(toml::from_str(&fs::read_to_string(file)?)?)?;
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 8080)).await?;
-    println!("http://127.0.0.1:8080");
+    let config: Config = toml::from_str(&fs::read_to_string(file)?)?;
+    let access = config.access.clone();
+    let (app, registry) = load(config)?;
+    access.serve(app, registry).await
+}
+
+async fn serve<L: axum::serve::Listener<Addr: std::fmt::Debug>>(
+    listener: L,
+    app: Router,
+    registry: Arc<Registry>,
+) -> Result<()> {
     let (stop, signal) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(async {

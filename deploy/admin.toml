@@ -1,0 +1,41 @@
+# 复制到可信配置目录。核对实际包名和 inspect 输出后再填入身份与摘要授权。
+extensions = ["dist/system.dext", "dist/analytics.dext"]
+
+[access]
+mode = "trusted_proxy"
+origin = "https://host.example.invalid:8443"
+admins = [] # 填写 Tailscale 账户的完整登录名，留空拒绝启动
+socket = "/run/dextop/admin.sock"
+proxy_uid = 0
+
+[instances.local]
+extension = "system"
+transport = "process"
+
+[instances.analytics]
+extension = "analytics"
+transport = "http"
+urls.overview = "http://127.0.0.1:8788/overview"
+bearer_token_env = "ANALYTICS_READ_TOKEN"
+refresh_ms = 30000
+full_width = true
+
+[[widgets]]
+id = "summary"
+instance = "local"
+widget = "overview"
+
+[[widgets]]
+id = "processor"
+instance = "local"
+widget = "cpu"
+
+[[widgets]]
+id = "memory"
+instance = "local"
+widget = "memory"
+
+[[widgets]]
+id = "statistics"
+instance = "analytics"
+widget = "overview" # 按扩展实际声明的 widget ID 填写，query 须为 overview

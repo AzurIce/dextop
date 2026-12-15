@@ -6,6 +6,8 @@ interface Widget {
   element: string
   instance: string
   query: string
+  refresh_ms: number
+  full_width: boolean
   config: Record<string, unknown>
 }
 
@@ -26,12 +28,12 @@ function status(key: string, error = "") {
   indicator.className = failed.length ? "error" : "ok"
   indicator.textContent = failed.length
     ? failed.map(([name, message]) => `${name} · ${message}`).join(" / ")
-    : Date.now() < recoveredUntil ? "已恢复 · 实时更新" : "实时更新 · 每秒"
+    : Date.now() < recoveredUntil ? "已恢复 · 实时更新" : "自动更新中"
 }
 
 async function poll(key: string, panels: Panel[]) {
   try {
-    const response = await fetch("/api/data/" + key, {signal: AbortSignal.timeout(4500)})
+    const response = await fetch("/api/data/" + key, {headers: {"X-Dextop": "1"}, signal: AbortSignal.timeout(4500)})
     const data = await response.json()
     if (!response.ok) {
       status(key, "已断线 · " + (data.error || "请求失败"))
@@ -50,21 +52,22 @@ async function poll(key: string, panels: Panel[]) {
 
 async function start() {
   const widgets: Widget[] = await (await fetch("/api/widgets")).json()
-  const groups = new Map<string, Panel[]>()
+  const groups = new Map<string, {panels: Panel[], interval: number}>()
   for (const widget of widgets) {
     await import(widget.module)
     if (!customElements.get(widget.element)) throw Error("组件未注册")
     const panel = document.createElement(widget.element) as Panel
     panel.id = widget.id
+    if (widget.full_width) panel.classList.add("full-width")
     panel.config = widget.config
     panel.instance = widget.instance
     document.querySelector("main")!.append(panel)
     const key = widget.instance + "/" + widget.query
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key)!.push(panel)
+    if (!groups.has(key)) groups.set(key, {panels: [], interval: widget.refresh_ms})
+    groups.get(key)!.panels.push(panel)
   }
   if (!groups.size) throw Error("未配置组件")
-  for (const [key, panels] of groups) {
+  for (const [key, {panels, interval}] of groups) {
     let running = false
     let timer: number | undefined
     async function refresh() {
@@ -73,7 +76,7 @@ async function start() {
       running = true
       await poll(key, panels)
       running = false
-      if (!document.hidden) timer = window.setTimeout(refresh, 1000)
+      if (!document.hidden) timer = window.setTimeout(refresh, interval)
     }
     document.addEventListener("visibilitychange", refresh)
     void refresh()

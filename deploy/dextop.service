@@ -1,0 +1,22 @@
+[Unit]
+Description=dextop
+After=network.target
+
+[Service]
+User=dextop
+Group=dextop
+WorkingDirectory=/opt/dextop
+ExecStart=/opt/dextop/dextop /etc/dextop/admin.toml
+EnvironmentFile=/etc/dextop/analytics.env
+RuntimeDirectory=dextop
+RuntimeDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitCORE=0
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

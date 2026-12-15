@@ -1,5 +1,8 @@
 extensions = ["dist/system.dext"]
 
+[access]
+mode = "loopback" # 仅限单机开发，回环无认证，禁止转发
+
 [instances.local]
 extension = "system"
 transport = "process"

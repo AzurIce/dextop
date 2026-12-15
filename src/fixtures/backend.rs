@@ -8,6 +8,7 @@ use std::{
 };
 
 fn main() {
+    assert!(std::env::vars_os().next().is_none());
     let dir = Path::new(env!("TEST_DIR"));
     let mode = fs::read_to_string(dir.join("mode")).unwrap();
     let mut log = OpenOptions::new()

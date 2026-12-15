@@ -30,6 +30,8 @@ fn config(address: &str) -> (Config, tempfile::TempDir) {
     let mut config: Config = toml::from_str(&format!(
         r#"
 extensions = []
+[access]
+mode = "loopback"
 [instances.office]
 extension = "system"
 transport = "http"
@@ -140,7 +142,7 @@ async fn timeout_is_visible_and_does_not_leak_url() {
     .await;
     let (cfg, _dir) = config(&upstream);
     let (_, registry) = load(cfg).unwrap();
-    let (status, _, Json(body)) =
+    let (status, Json(body)) =
         data(State(registry), Path(("office".into(), "snapshot".into()))).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body, json!({"error":"采样超时"}));
@@ -149,7 +151,7 @@ async fn timeout_is_visible_and_does_not_leak_url() {
 #[test]
 fn reject_missing_query_mapping() {
     let (mut cfg, _dir) = config("http://127.0.0.1");
-    if let Transport::Http { urls } = &mut cfg.instances.get_mut("office").unwrap().transport {
+    if let Transport::Http { urls, .. } = &mut cfg.instances.get_mut("office").unwrap().transport {
         urls.remove("snapshot");
     }
     assert!(load(cfg).is_err());
@@ -383,7 +385,7 @@ impl BackendFixture {
 }
 
 async fn request(registry: &Arc<Registry>, query: &str) -> (StatusCode, Value) {
-    let (status, _, Json(body)) = data(
+    let (status, Json(body)) = data(
         State(registry.clone()),
         Path(("local".into(), query.into())),
     )
@@ -507,4 +509,39 @@ async fn later_sample_reuses_process_and_moves_the_idle_deadline() {
     }
     assert_eq!(log[5]["method"], "shutdown");
     assert!(reaped(&log[0]));
+}
+
+#[test]
+fn http_rejects_insecure_or_mixed_bearer_destinations() {
+    let client = Client::new();
+    for endpoint in [
+        "http://example.invalid",
+        "http://localhost",
+        "http://127.0.0.1:88",
+        "https://example.invalid",
+    ] {
+        let urls = HashMap::from([
+            ("a".into(), "http://127.0.0.1:87".into()),
+            ("b".into(), endpoint.into()),
+        ]);
+        let err = Source::http(client.clone(), &urls, Some("TEST_SECRET"), None)
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("bearer requires"));
+    }
+    assert!(Source::http(client, &HashMap::new(), None, Some(0)).is_err());
+}
+
+#[test]
+fn deployment_example_requires_explicit_access_and_grants() {
+    let example = include_str!("../deploy/admin.toml");
+    let config: Config = toml::from_str(example).unwrap();
+    assert!(config.trust.is_empty());
+    assert!(
+        matches!(config.access,access::Access::TrustedProxy { admins, .. } if admins.is_empty())
+    );
+    assert!(toml::from_str::<Config>(&example.replace("[access]", "[unknown]")).is_err());
+    assert!(
+        toml::from_str::<Config>(&example.replace("bearer_token_env", "bearer_token")).is_err()
+    );
 }
