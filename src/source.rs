@@ -3,7 +3,9 @@ use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    fs::File,
+    io::Write,
+    os::fd::AsRawFd,
     process::Stdio,
     time::{Duration, Instant},
 };
@@ -15,7 +17,7 @@ use tokio::{
 
 pub enum Source {
     Process {
-        program: PathBuf,
+        program: File,
         child: Option<Child>,
         sequence: u64,
     },
@@ -49,6 +51,28 @@ async fn rpc(child: &mut Child, id: u64, query: &str) -> Result<Value> {
 }
 
 impl Source {
+    pub fn process(bytes: &[u8]) -> Result<Self> {
+        use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+        ensure!(
+            bytes.starts_with(b"\x7fELF"),
+            "expected a native Linux ELF executable"
+        );
+        let mut program = File::from(memfd_create(
+            "dextop",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )?);
+        program.write_all(bytes)?;
+        fcntl_add_seals(
+            &program,
+            SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+        )?;
+        Ok(Self::Process {
+            program,
+            child: None,
+            sequence: 0,
+        })
+    }
+
     async fn fetch(&mut self, query: &str) -> Result<Value> {
         match self {
             Self::Process {
@@ -58,7 +82,9 @@ impl Source {
             } => {
                 if child.is_none() {
                     *child = Some(
-                        Command::new(program)
+                        Command::new(format!("/proc/self/fd/{}", program.as_raw_fd()))
+                            .env_clear()
+                            .current_dir("/")
                             .kill_on_drop(true)
                             .stdin(Stdio::piped())
                             .stdout(Stdio::piped())

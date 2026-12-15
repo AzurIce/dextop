@@ -1,6 +1,8 @@
 id = "system"
 module = "widgets.js"
-executable = "../../target/debug/system-collector"
+
+[executables]
+x86_64-unknown-linux-gnu = "bin/dextop-system"
 
 [[widgets]]
 id = "overview"

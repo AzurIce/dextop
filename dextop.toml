@@ -1,4 +1,4 @@
-extensions = ["extensions/system"]
+extensions = ["dist/system.dext"]
 
 [instances.local]
 extension = "system"

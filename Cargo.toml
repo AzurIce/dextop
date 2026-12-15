@@ -2,7 +2,7 @@
 members = ["extensions/system"]
 
 [package]
-name = "dashboard"
+name = "dextop"
 edition = "2024"
 publish = false
 
@@ -14,4 +14,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 toml = "1"
-tower-http = { version = "0.6", features = ["fs"] }
+sha2 = "0.10"
+rustix = { version = "1", features = ["fs"] }
+zip = { version = "9.9", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

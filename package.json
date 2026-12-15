@@ -1,8 +1,9 @@
 {
+  "name": "dextop",
   "private": true,
   "scripts": {
-    "build": "tsc && cargo build --workspace --locked",
-    "start": "target/debug/dashboard"
+    "build": "tsc && cargo build --workspace --locked && ./pack-system.sh",
+    "start": "target/debug/dextop"
   },
   "devDependencies": { "typescript": "5.9.3" }
 }

@@ -1,11 +1,14 @@
+mod package;
 mod source;
 use anyhow::{Context, Result, ensure};
+use axum::response::Html;
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::{StatusCode, header},
     routing::get,
 };
+use package::Package;
 use reqwest::{Client, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,10 +20,12 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::Mutex;
-use tower_http::services::ServeFile;
 
 #[derive(Deserialize)]
-struct Dashboard {
+#[serde(deny_unknown_fields)]
+struct Config {
+    #[serde(default)]
+    trust: HashMap<String, Grant>,
     extensions: Vec<PathBuf>,
     instances: HashMap<String, Binding>,
     widgets: Vec<Widget>,
@@ -45,18 +50,11 @@ struct Widget {
     #[serde(default)]
     config: serde_json::Map<String, Value>,
 }
-#[derive(Deserialize)]
-struct Extension {
-    id: String,
-    module: PathBuf,
-    executable: Option<PathBuf>,
-    widgets: Vec<Definition>,
-}
-#[derive(Deserialize)]
-struct Definition {
-    id: String,
-    element: String,
-    query: String,
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Grant {
+    frontend: bool,
+    process: bool,
 }
 
 #[derive(Default)]
@@ -72,34 +70,45 @@ fn valid(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
-fn load(config: Dashboard) -> Result<(Router, Arc<Registry>)> {
+fn load(config: Config) -> Result<(Router, Arc<Registry>)> {
     let mut app = Router::new();
     let mut extensions = HashMap::new();
     let mut elements = HashSet::new();
-    for dir in config.extensions {
-        let ext: Extension = toml::from_str(&fs::read_to_string(dir.join("extension.toml"))?)?;
+    for path in config.extensions {
+        let pkg =
+            Package::read(&path).with_context(|| format!("invalid package {}", path.display()))?;
+        let ext = &pkg.manifest;
+        let grant = config
+            .trust
+            .get(&pkg.digest)
+            .filter(|g| g.frontend)
+            .with_context(|| {
+                format!("{} SHA-256 {} needs frontend approval", ext.id, pkg.digest)
+            })?;
         ensure!(
-            valid(&ext.id) && !extensions.contains_key(&ext.id),
-            "invalid or duplicate extension {}",
+            !extensions.contains_key(&ext.id),
+            "duplicate extension {}",
             ext.id
         );
-        let mut ids = HashSet::new();
         for def in &ext.widgets {
             ensure!(
-                valid(&def.id)
-                    && ids.insert(&def.id)
-                    && valid(&def.query)
-                    && def.element.contains('-')
-                    && valid(&def.element)
-                    && elements.insert(def.element.clone()),
-                "invalid or duplicate definition {}",
-                def.id
+                elements.insert(def.element.clone()),
+                "duplicate element {}",
+                def.element
             );
         }
-        let module = dir.join(&ext.module);
-        ensure!(module.is_file(), "missing module {}", module.display());
-        app = app.route_service(&format!("/modules/{}.js", ext.id), ServeFile::new(module));
-        extensions.insert(ext.id.clone(), (dir, ext));
+        let module = axum::body::Bytes::copy_from_slice(pkg.module());
+        app = app.route(
+            &format!("/modules/{}.js", ext.id),
+            get((
+                [
+                    (header::CONTENT_TYPE, "text/javascript"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                module,
+            )),
+        );
+        extensions.insert(ext.id.clone(), (grant, pkg));
     }
     let client = Client::builder()
         .redirect(Policy::none())
@@ -108,15 +117,19 @@ fn load(config: Dashboard) -> Result<(Router, Arc<Registry>)> {
     let mut registry = Registry::default();
     for (name, binding) in &config.instances {
         ensure!(valid(name), "invalid instance {name}");
-        let (dir, ext) = extensions
+        let (grant, pkg) = extensions
             .get(&binding.extension)
             .context("unknown extension")?;
         let source = match &binding.transport {
-            Transport::Process => Source::Process {
-                program: dir.join(ext.executable.as_ref().context("missing executable")?),
-                child: None,
-                sequence: 0,
-            },
+            Transport::Process => {
+                ensure!(
+                    grant.process,
+                    "{} SHA-256 {} needs process approval",
+                    binding.extension,
+                    pkg.digest
+                );
+                Source::process(pkg.binary()?)?
+            }
             Transport::Http { urls } => {
                 let mut parsed = HashMap::new();
                 for (key, address) in urls {
@@ -150,7 +163,7 @@ fn load(config: Dashboard) -> Result<(Router, Arc<Registry>)> {
             .instances
             .get(&w.instance)
             .context("unknown instance")?;
-        let ext = &extensions[&binding.extension].1;
+        let ext = &extensions[&binding.extension].1.manifest;
         let def = ext
             .widgets
             .iter()
@@ -166,13 +179,32 @@ fn load(config: Dashboard) -> Result<(Router, Arc<Registry>)> {
         registry
             .allowed
             .insert((w.instance.clone(), def.query.clone()));
-        layout.push(json!({"id":w.id,"module":format!("/modules/{}.js",ext.id),"element":def.element,"instance":w.instance,"query":def.query,"config":w.config}));
+        layout.push(json!({
+            "id":w.id,
+            "module":format!("/modules/{}.js",ext.id),
+            "element":def.element,
+            "instance":w.instance,
+            "query":def.query,
+            "config":w.config
+        }));
     }
     let registry = Arc::new(registry);
     let app = app
-        .route_service("/", ServeFile::new("web/index.html"))
-        .route_service("/main.js", ServeFile::new("web/main.js"))
-        .route_service("/style.css", ServeFile::new("web/style.css"))
+        .route("/", get(Html(include_str!("../web/index.html"))))
+        .route(
+            "/main.js",
+            get((
+                [(header::CONTENT_TYPE, "text/javascript")],
+                include_str!("../web/main.js"),
+            )),
+        )
+        .route(
+            "/style.css",
+            get((
+                [(header::CONTENT_TYPE, "text/css")],
+                include_str!("../web/style.css"),
+            )),
+        )
         .route("/api/widgets", get(Json(layout)))
         .route("/api/data/{instance}/{query}", get(data))
         .with_state(registry.clone());
@@ -218,9 +250,21 @@ async fn shutdown() {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let file = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "dashboard.toml".into());
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let file = match args.as_slice() {
+        [ext, cmd, dir, out] if ext == "ext" && cmd == "pack" => {
+            return package::pack(dir.as_ref(), out.as_ref());
+        }
+        [ext, cmd, path] if ext == "ext" && cmd == "inspect" => {
+            Package::read(path.as_ref())?.inspect();
+            return Ok(());
+        }
+        [] => "dextop.toml",
+        [path] if path.ends_with(".toml") => path,
+        _ => anyhow::bail!(
+            "usage: dextop [CONFIG.toml] | dextop ext pack DIR OUTPUT.dext | dextop ext inspect DIR_OR_FILE"
+        ),
+    };
     let (app, registry) = load(toml::from_str(&fs::read_to_string(file)?)?)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 8080)).await?;
     println!("http://127.0.0.1:8080");

@@ -82,7 +82,7 @@ async fn main() -> io::Result<()> {
             )
             .await
         }
-        _ => Err(io::Error::other("usage: system-collector [--http PORT]")),
+        _ => Err(io::Error::other("usage: dextop-system [--http PORT]")),
     }
 }
 

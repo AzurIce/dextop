@@ -1,5 +1,5 @@
 [package]
-name = "system-collector"
+name = "dextop-system"
 edition = "2024"
 publish = false
 

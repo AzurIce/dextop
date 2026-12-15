@@ -1,13 +1,16 @@
-# 扩展与数据接口
+# dextop 扩展与数据接口
 
-## 注册包
+## 交付目录与 .dext
 
-宿主从工作目录读取 `dashboard.toml`，也可将配置文件路径作为唯一参数传入。`extensions` 是相对工作目录的显式目录列表。每个目录提供 `extension.toml`，以下摘取 system 包的一项定义。
+`dextop [配置.toml]` 默认读取工作目录中的 `dextop.toml`。配置的 `extensions` 数组逐项给出 .dext 文件或构建好的目录，路径相对**工作目录**解析。不扫描其他位置。清单、入口和程序必须全部包含在同一个包内。以下是仅有一个组件的清单。
 
 ```toml
 id = "system"
 module = "widgets.js"
-executable = "../../target/debug/system-collector"
+
+[executables]
+x86_64-unknown-linux-gnu = "bin/dextop-system"
+aarch64-unknown-linux-gnu = "bin/dextop-system-arm"
 
 [[widgets]]
 id = "cpu"
@@ -15,16 +18,39 @@ element = "system-cpu"
 query = "snapshot"
 ```
 
-`module` 和可选的 `executable` 相对包目录解析。入口是独立 ESM 文件，包含样式和所需依赖。只有 process 需要可执行文件。扩展 ID、组件定义 ID、实例名、组件实例 ID 和查询名使用 ASCII 字母、数字、下划线和短横线。定义 ID 在包内唯一，组件实例 ID 在看板内唯一。元素名遵循自定义元素规范，小写、带短横线，跨包唯一。
+根目录的 `extension.toml` 使用 UTF-8。入口是独立 .js 或 .mjs ESM，须内联样式和依赖。不支持资源目录、安装钩子或包指定的 URL。宿主只为通过授权的入口注册 JS 路由，其他包文件不对 Web 开放。页面 CSP 限制脚本和连接为同源，并禁止 worker。宿主不会静态验证 JS 逻辑或原生程序行为。
 
-加包时把已构建的文件放入本地目录，追加目录到 `extensions` 数组，配置实例和组件，重启宿主并刷新页面。无需修改或重新编译宿主。宿主没有沙箱，包内程序具有本地用户权限，模块具有页面权限。
+`executables` 可省略，也可按 Rust target triple 声明一个或多个原生程序，每个声明的文件都必须存在。process 仅选择与编译宿主时的 TARGET 完全一致的条目，缺失就拒绝，无回退。当前试作只运行 Linux ELF。HTTP 实例只查宿主配置，不要求本机目标。构建脚本只打包本机目标。
+
+扩展 ID、组件定义 ID、实例名、组件实例 ID 和查询名使用 ASCII 字母、数字、下划线和短横线。定义 ID 在包内唯一，组件实例 ID 在看板内唯一。元素名遵循自定义元素规范，小写、带短横线，跨包唯一。
+
+使用 `./build.sh` 编译后，可用以下命令准备一个仅 HTTP 的开发目录。输出路径必须不存在。
+
+```sh
+mkdir -p target/demo
+cp extensions/system/widgets.js target/demo/
+sed '/^\[executables\]/,/^$/d' extensions/system/extension.toml > target/demo/extension.toml
+target/debug/dextop ext inspect target/demo
+target/debug/dextop ext pack target/demo target/demo.dext
+target/debug/dextop ext inspect target/demo.dext
+```
+
+将 `extensions` 改为 `["target/demo"]` 或 `["target/demo.dext"]`，配置 [HTTP 实例](../README.md#http-模式)，按实际加载对象的 inspect 输出单独审批。源码树中有 TS、Cargo 等额外文件，不能直接充当交付目录。
+
+## 校验与授权
+
+- 仅支持经典 ZIP Stored 普通文件，无归档注释、独立目录条目、加密、ZIP64 或压缩。文件上限 64 个，目录遍历也计入子目录。归档至多 64 MiB 加 128 KiB，中央目录和清单各至多 64 KiB。实际读取的条目内容总计至多 64 MiB。
+- 路径最长 240 字节、12 段，以 / 分隔，仅允许 ASCII 字母、数字、下划线、短横线和点。段不能空、以点开头或结尾。拒绝链接、重复文件、大小写冲突、文件与子路径冲突、未声明文件和未知清单字段。
+- .dext 摘要为原始文件 SHA-256。目录摘要为固定前缀 `dextop directory` 加一个 NUL 字节，再接按文件名排序打包的 Stored ZIP，一起计算 SHA-256。目录和归档授权互不通用。目录空文件夹和文件时间等元数据不影响执行内容。
+- 在本机可信配置末尾追加 inspect 输出的 `[trust.<64 位小写十六进制摘要>]` 表。两个权限默认 false。frontend 允许下发同源脚本和使用已配置的 HTTP 查询，process 额外允许按需启动本机程序。任何一项必要权限缺失时，整个配置在监听前失败。包 ID、位置和包内声明均不能授权。不要把带授权的本机配置作为包的一部分分发。
+- 宿主只使用启动时读取并核验的快照。ESM 保存在内存中，程序写入密封的 memfd，清空环境、工作目录设为 /，通过 /proc/self/fd 执行。禁止 memfd 执行的系统会失败，无落盘回退。更换文件或修改配置后要重启，撤销授权还需关闭已打开的页面。授权无法限制已运行的代码，详见[信任边界](../README.md#信任边界)。
 
 ## 同时使用两个实例
 
-以下可替换根配置。`local` 启动随包进程，`office` 连接已有兼容服务。新增实例时先声明新的 `[instances.名字]`，再追加 `[[widgets]]` 并指向该名字。每个 HTTP 实例按查询名预设完整 URL。
+以下仅展示布局，另需为对应摘要授予 frontend 和 process。`local` 启动随包进程，`office` 连接已有兼容服务。新增实例时先声明新的 `[instances.名字]`，再追加 `[[widgets]]` 并指向该名字。每个 HTTP 实例按查询名预设完整 URL。
 
 ```toml
-extensions = ["extensions/system"]
+extensions = ["dist/system.dext"]
 
 [instances.local]
 extension = "system"
