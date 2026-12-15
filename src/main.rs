@@ -1,4 +1,5 @@
 mod package;
+mod process;
 mod source;
 use anyhow::{Context, Result, ensure};
 use axum::response::Html;
@@ -17,7 +18,11 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 use tokio::sync::Mutex;
 
@@ -39,8 +44,13 @@ struct Binding {
 #[derive(Deserialize)]
 #[serde(tag = "transport", rename_all = "lowercase")]
 enum Transport {
-    Process,
-    Http { urls: HashMap<String, String> },
+    Process {
+        #[serde(default)]
+        config: serde_json::Map<String, Value>,
+    },
+    Http {
+        urls: HashMap<String, String>,
+    },
 }
 #[derive(Deserialize)]
 struct Widget {
@@ -59,8 +69,9 @@ struct Grant {
 
 #[derive(Default)]
 struct Registry {
-    instances: HashMap<String, Mutex<Instance>>,
-    allowed: HashSet<(String, String)>,
+    instances: HashMap<String, Arc<Mutex<Instance>>>,
+    closing: AtomicBool,
+    allowed: HashMap<String, HashSet<String>>,
 }
 
 fn valid(name: &str) -> bool {
@@ -71,6 +82,10 @@ fn valid(name: &str) -> bool {
 }
 
 fn load(config: Config) -> Result<(Router, Arc<Registry>)> {
+    load_with_idle(config, Duration::from_secs(30))
+}
+
+fn load_with_idle(config: Config, idle: Duration) -> Result<(Router, Arc<Registry>)> {
     let mut app = Router::new();
     let mut extensions = HashMap::new();
     let mut elements = HashSet::new();
@@ -115,20 +130,69 @@ fn load(config: Config) -> Result<(Router, Arc<Registry>)> {
         .no_proxy()
         .build()?;
     let mut registry = Registry::default();
+    let mut layout = vec![];
+    let mut ids = HashSet::new();
+    for w in config.widgets {
+        ensure!(
+            valid(&w.id) && ids.insert(w.id.clone()),
+            "invalid or duplicate widget {}",
+            w.id
+        );
+        let binding = config
+            .instances
+            .get(&w.instance)
+            .context("unknown instance")?;
+        let ext = &extensions
+            .get(&binding.extension)
+            .context("unknown extension")?
+            .1
+            .manifest;
+        let def = ext
+            .widgets
+            .iter()
+            .find(|d| d.id == w.widget)
+            .context("unknown widget")?;
+        if let Transport::Http { urls } = &binding.transport {
+            ensure!(
+                urls.contains_key(&def.query),
+                "missing URL for {}",
+                def.query
+            );
+        }
+        registry
+            .allowed
+            .entry(w.instance.clone())
+            .or_default()
+            .insert(def.query.clone());
+        layout.push(json!({
+            "id":w.id,
+            "module":format!("/modules/{}.js",ext.id),
+            "element":def.element,
+            "instance":w.instance,
+            "query":def.query,
+            "config":w.config
+        }));
+    }
     for (name, binding) in &config.instances {
         ensure!(valid(name), "invalid instance {name}");
         let (grant, pkg) = extensions
             .get(&binding.extension)
             .context("unknown extension")?;
         let source = match &binding.transport {
-            Transport::Process => {
+            Transport::Process { config } => {
                 ensure!(
                     grant.process,
                     "{} SHA-256 {} needs process approval",
                     binding.extension,
                     pkg.digest
                 );
-                Source::process(pkg.binary()?)?
+                let required = registry.allowed.get(name).cloned().unwrap_or_default();
+                Source::Process(Box::new(process::Process::new(
+                    pkg.binary()?,
+                    name,
+                    config,
+                    required,
+                )?))
             }
             Transport::Http { urls } => {
                 let mut parsed = HashMap::new();
@@ -145,48 +209,8 @@ fn load(config: Config) -> Result<(Router, Arc<Registry>)> {
         };
         registry.instances.insert(
             name.clone(),
-            Mutex::new(Instance {
-                source,
-                cache: HashMap::new(),
-            }),
+            Arc::new(Mutex::new(Instance::new(source, idle))),
         );
-    }
-    let mut layout = vec![];
-    let mut ids = HashSet::new();
-    for w in config.widgets {
-        ensure!(
-            valid(&w.id) && ids.insert(w.id.clone()),
-            "invalid or duplicate widget {}",
-            w.id
-        );
-        let binding = config
-            .instances
-            .get(&w.instance)
-            .context("unknown instance")?;
-        let ext = &extensions[&binding.extension].1.manifest;
-        let def = ext
-            .widgets
-            .iter()
-            .find(|d| d.id == w.widget)
-            .context("unknown widget")?;
-        if let Transport::Http { urls } = &binding.transport {
-            ensure!(
-                urls.contains_key(&def.query),
-                "missing URL for {}",
-                def.query
-            );
-        }
-        registry
-            .allowed
-            .insert((w.instance.clone(), def.query.clone()));
-        layout.push(json!({
-            "id":w.id,
-            "module":format!("/modules/{}.js",ext.id),
-            "element":def.element,
-            "instance":w.instance,
-            "query":def.query,
-            "config":w.config
-        }));
     }
     let registry = Arc::new(registry);
     let app = app
@@ -220,20 +244,42 @@ async fn data(
     Json<Value>,
 ) {
     let headers = [(header::CACHE_CONTROL, "no-store")];
-    if !registry.allowed.contains(&key) {
+    if !registry
+        .allowed
+        .get(&key.0)
+        .is_some_and(|queries| queries.contains(&key.1))
+    {
         return (
             StatusCode::NOT_FOUND,
             headers,
             Json(json!({"error":"未知查询"})),
         );
     }
-    match registry.instances[&key.0].lock().await.sample(&key.1).await {
+    // A disconnected HTTP client must not leave half a frame in the session.
+    let result = tokio::spawn(async move {
+        Instance::sample(&registry.instances[&key.0], &key.1, &registry.closing).await
+    })
+    .await
+    .unwrap_or(Err("数据源不可用或响应无效"));
+    match result {
         Ok(value) => (StatusCode::OK, headers, Json(value)),
         Err(message) => (
             StatusCode::BAD_GATEWAY,
             headers,
             Json(json!({"error":message})),
         ),
+    }
+}
+
+impl Registry {
+    async fn stop(&self) {
+        self.closing.store(true, Ordering::Release);
+        let mut tasks = tokio::task::JoinSet::new();
+        for instance in self.instances.values() {
+            let instance = Arc::clone(instance);
+            tasks.spawn(async move { instance.lock().await.shutdown().await });
+        }
+        tasks.join_all().await;
     }
 }
 
@@ -268,11 +314,26 @@ async fn main() -> Result<()> {
     let (app, registry) = load(toml::from_str(&fs::read_to_string(file)?)?)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 8080)).await?;
     println!("http://127.0.0.1:8080");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
-        .await?;
-    for instance in registry.instances.values() {
-        instance.lock().await.source.stop().await;
+    let (stop, signal) = tokio::sync::oneshot::channel();
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = signal.await;
+        })
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        result = &mut server => {
+            registry.stop().await;
+            result?;
+        }
+        _ = shutdown() => {
+            let _ = stop.send(());
+            let drain = tokio::time::timeout(Duration::from_secs(5), server);
+            let (_, result) = tokio::join!(registry.stop(), drain);
+            if let Ok(result) = result {
+                result?;
+            }
+        }
     }
     Ok(())
 }

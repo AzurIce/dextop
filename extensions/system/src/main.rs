@@ -41,8 +41,15 @@ impl Collector {
         self.previous = Some((Instant::now(), value.clone()));
         value
     }
+}
+enum Backend {
+    New,
+    Ready(Box<Collector>),
+    Closed,
+}
 
-    fn rpc(&mut self, line: &str) -> Value {
+impl Backend {
+    async fn rpc(&mut self, line: &str) -> Value {
         let Ok(request) = serde_json::from_str::<Value>(line) else {
             return json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}});
         };
@@ -50,28 +57,58 @@ impl Collector {
         if request["jsonrpc"] != "2.0" || !request["method"].is_string() || !id.is_u64() {
             return json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}});
         }
-        if request["method"] != "snapshot" {
-            return json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}});
-        }
-        json!({"jsonrpc":"2.0","id":id,"result":self.snapshot()})
+        let error = |code: i32, message: &str| json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}});
+        let params = &request["params"];
+        let invalid = || error(-32602, "Invalid params");
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" if matches!(self, Self::New) => {
+                if !params["instance"].as_str().is_some_and(|s| !s.is_empty())
+                    || !params["config"].is_object()
+                    || params.as_object().unwrap().len() != 2
+                {
+                    return invalid();
+                }
+                *self = Self::Ready(Box::new(Collector::new().await));
+                json!({"queries":["snapshot"]})
+            }
+            "query" if let Self::Ready(collector) = self => {
+                if *params != json!({"name":"snapshot"}) {
+                    return invalid();
+                }
+                collector.snapshot()
+            }
+            "shutdown" if matches!(self, Self::Ready(_)) => {
+                if request.get("params").is_some() && *params != json!({}) {
+                    return invalid();
+                }
+                *self = Self::Closed;
+                Value::Null
+            }
+            "initialize" | "query" | "shutdown" => return error(-32000, "Invalid lifecycle state"),
+            _ => return error(-32601, "Method not found"),
+        };
+        json!({"jsonrpc":"2.0","id":id,"result":result})
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> io::Result<()> {
-    let mut collector = Collector::new().await;
     match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [] => {
+            let mut backend = Backend::New;
             let mut out = io::stdout().lock();
             for line in io::stdin().lock().lines() {
-                writeln!(out, "{}", collector.rpc(&line?))?;
+                writeln!(out, "{}", backend.rpc(&line?).await)?;
                 out.flush()?;
+                if matches!(backend, Backend::Closed) {
+                    break;
+                }
             }
             Ok(())
         }
         [flag, port] if flag == "--http" => {
             let port = port.parse::<u16>().map_err(io::Error::other)?;
-            let shared = Arc::new(Mutex::new(collector));
+            let shared = Arc::new(Mutex::new(Collector::new().await));
             let app = Router::new().route(
                 "/snapshot",
                 get(move || async move { Json(shared.lock().unwrap().snapshot()) }),
@@ -90,27 +127,63 @@ async fn main() -> io::Result<()> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn process_returns_a_real_snapshot_after_warmup() {
-        let start = Instant::now();
-        let mut collector = Collector::new().await;
-        let reply = collector.rpc(r#"{"jsonrpc":"2.0","id":9,"method":"snapshot"}"#);
-        assert!(start.elapsed() >= MINIMUM_CPU_UPDATE_INTERVAL);
+    async fn call(backend: &mut Backend, method: &str, params: Value) -> Value {
+        let reply = backend
+            .rpc(&json!({"jsonrpc":"2.0","id":9,"method":method,"params":params}).to_string())
+            .await;
         assert_eq!(reply["id"], 9);
+        reply
+    }
+
+    #[tokio::test]
+    async fn lifecycle_and_snapshot() {
+        let mut backend = Backend::New;
+        assert_eq!(backend.rpc("{").await["error"]["code"], -32700);
+        assert_eq!(backend.rpc("{}").await["error"]["code"], -32600);
+        let query = json!({"name":"snapshot"});
+        for method in ["query", "shutdown"] {
+            assert_eq!(
+                call(&mut backend, method, query.clone()).await["error"]["code"],
+                -32000
+            );
+        }
+        assert_eq!(
+            call(&mut backend, "initialize", json!({})).await["error"]["code"],
+            -32602
+        );
+        let start = Instant::now();
+        let init = json!({"instance":"local","config":{}});
+        assert_eq!(
+            call(&mut backend, "initialize", init.clone()).await["result"],
+            json!({"queries":["snapshot"]})
+        );
+        assert!(start.elapsed() >= MINIMUM_CPU_UPDATE_INTERVAL);
+        assert_eq!(
+            call(&mut backend, "initialize", init).await["error"]["code"],
+            -32000
+        );
+        assert_eq!(
+            call(&mut backend, "snapshot", json!({})).await["error"]["code"],
+            -32601
+        );
+        for method in ["query", "shutdown"] {
+            assert_eq!(
+                call(&mut backend, method, json!({"name":"unknown"})).await["error"]["code"],
+                -32602
+            );
+        }
+        let reply = call(&mut backend, "query", query).await;
         let sample = &reply["result"];
         assert!(sample["sampled_at_ms"].as_u64().unwrap() > 0);
         assert!((0.0..=100.0).contains(&sample["cpu_percent"].as_f64().unwrap()));
         let total = sample["memory_total_bytes"].as_u64().unwrap();
         assert!(total > 0 && sample["memory_used_bytes"].as_u64().unwrap() <= total);
-    }
-
-    #[tokio::test]
-    async fn invalid_rpc_does_not_sample() {
-        let mut collector = Collector::new().await;
-        assert_eq!(collector.rpc("{")["error"]["code"], -32700);
-        let reply = collector.rpc(r#"{"jsonrpc":"2.0","id":42,"method":"unknown"}"#);
-        assert_eq!(reply["error"]["code"], -32601);
-        assert_eq!(reply["id"], 42);
-        assert!(collector.previous.is_none());
+        assert_eq!(
+            call(&mut backend, "shutdown", json!({}))
+                .await
+                .get("result"),
+            Some(&Value::Null)
+        );
+        assert!(matches!(backend, Backend::Closed));
     }
 }

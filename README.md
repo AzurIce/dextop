@@ -2,6 +2,8 @@
 
 本机实时看板。Rust 宿主内置页面，通过 Web Components 扩展。随附的 system 展示主机、采样时间、CPU 和物理内存。CPU 平均值和峰值来自当前页面最近 60 秒的实际采样，刷新会清空历史。数据可由包内原生进程或已有 HTTP 服务提供。
 
+宿主负责将卡片绑定到数据源。process 模式首次查询才启动包内程序，先调用 `initialize`，再以 `query` 获取快照。同一实例的三张卡片共享一次采样。页面隐藏时暂停轮询，约 30 秒没有实际采样就发送 `shutdown` 并回收进程，再次查询自动重新初始化。Ctrl+C 和 SIGTERM 也会关闭本地子进程。需要独立常驻的服务请使用下方 HTTP 模式。
+
 ## 首次使用
 
 本次试作面向 Linux，需可执行的密封 memfd 和 /proc。构建使用近期稳定版 Rust（edition 2024）、Node.js 24、npm、POSIX shell、C 工具链和 strip。构建机需要锁文件中的依赖或本地缓存。先在可信的仓库根目录运行以下命令。
@@ -18,7 +20,7 @@ target/debug/dextop ext inspect dist/system.dext >> local.toml
 target/debug/dextop local.toml
 ```
 
-打开 [dextop](http://127.0.0.1:8080)，按 Ctrl+C 停止。无参命令读取工作目录中的 `dextop.toml`，仓库样例未授权，直接启动会拒绝。不要提交本地授权。换包时删除旧授权表，重新 inspect、审核并重启，关闭旧页面后重新打开。
+打开 [dextop](http://127.0.0.1:8080)，按 Ctrl+C 停止。无参命令读取工作目录中的 `dextop.toml`，仓库样例未授权，直接启动会拒绝。不要提交本地授权。使用旧 stdio 接口的后端需要按[进程协议](docs/extensions.md#process-进程协议)迁移，再与宿主一起重建。换包时删除旧授权表，重新 inspect、核对新 SHA-256，按需打开新表中的权限并重启，关闭旧页面后重新打开。
 
 离线使用只需将 `target/debug/dextop`、`dist/system.dext`（保留 dist 子目录）和你自己维护的配置复制到可信目录，从那里运行 `./dextop local.toml`。不需要源码、Node、单独的 web 目录或 target 目录。宿主与 process 后端要求兼容的 CPU、系统动态加载器和动态库，Nix 构建可能依赖本机 store 路径。
 

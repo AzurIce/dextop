@@ -3,6 +3,7 @@ extensions = ["dist/system.dext"]
 [instances.local]
 extension = "system"
 transport = "process"
+config = {} # 仅传给本实例的后端，组件的公开配置另写在 widgets 中
 
 [[widgets]]
 id = "summary"

@@ -45,8 +45,6 @@ async function poll(key: string, panels: Panel[]) {
     }
   } catch {
     status(key, "已断线 · 正在重试")
-  } finally {
-    setTimeout(() => poll(key, panels), 1000)
   }
 }
 
@@ -66,7 +64,20 @@ async function start() {
     groups.get(key)!.push(panel)
   }
   if (!groups.size) throw Error("未配置组件")
-  for (const [key, panels] of groups) void poll(key, panels)
+  for (const [key, panels] of groups) {
+    let running = false
+    let timer: number | undefined
+    async function refresh() {
+      window.clearTimeout(timer)
+      if (document.hidden || running) return
+      running = true
+      await poll(key, panels)
+      running = false
+      if (!document.hidden) timer = window.setTimeout(refresh, 1000)
+    }
+    document.addEventListener("visibilitychange", refresh)
+    void refresh()
+  }
 }
 
 start().catch(() => status("看板", "配置或模块加载失败，请刷新"))
