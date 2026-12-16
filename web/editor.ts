@@ -3,9 +3,39 @@ import {Card, Slot, clamp, place, restore, size} from "./layout.js"
 type View = Card & {frame: HTMLElement, panel: HTMLElement, title: string}
 const button = (id: string) => document.querySelector<HTMLButtonElement>("#" + id)!
 
+// Some browsers also emit a click after a long press. Only veto invalid
+// touches here. All actions, including taps, still use the native button click.
+function guardToolbar(tools: HTMLElement) {
+  let tap: {button: HTMLButtonElement, start: Touch, time: number} | undefined
+  const cancel = () => { tap = undefined }
+  for (const type of ["blur", "scroll", "pointercancel", "touchcancel"]) {
+    window.addEventListener(type, cancel)
+  }
+  window.addEventListener("touchstart", event => {
+    const button = event.target
+    tap = event.touches.length === 1 && button instanceof HTMLButtonElement && tools.contains(button)
+      ? {button, start: event.touches[0], time: event.timeStamp} : undefined
+  }, {passive: true, capture: true})
+  function inside(point: Touch) {
+    return tap && point.identifier === tap.start.identifier &&
+      Math.hypot(point.clientX - tap.start.clientX, point.clientY - tap.start.clientY) <= 6 &&
+      tap.button.contains(document.elementFromPoint(point.clientX, point.clientY))
+  }
+  tools.addEventListener("touchmove", event => {
+    if (!inside(event.changedTouches[0])) cancel()
+  }, {passive: true})
+  tools.addEventListener("touchend", event => {
+    if (event.cancelable && (!tap || event.timeStamp - tap.time > 500 || !inside(event.changedTouches[0]))) {
+      event.preventDefault()
+    }
+    cancel()
+  }, {passive: false})
+}
+
 export function createGrid() {
   const main = document.querySelector("main")!
   const tools = document.querySelector<HTMLElement>(".dx-tools")!
+  guardToolbar(tools)
   const notice = tools.querySelector("span")!
   const dialog = document.querySelector<HTMLDialogElement>("#adjust")!
   const mobile = matchMedia("(max-width: 760px)")
@@ -157,6 +187,11 @@ export function createGrid() {
       e.preventDefault()
       adjust(view, e.key.slice(5), resize)
     }
+    // Chromium can treat a quick drag as a fling and swallow the next tap.
+    // Consume movement at the handle only, leaving taps and native clicks intact.
+    handle.addEventListener("touchmove", event => {
+      if (event.cancelable) event.preventDefault()
+    }, {passive: false})
     let moved = false
     handle.onclick = e => {
       if (!draft || (moved && e.detail)) return
