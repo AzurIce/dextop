@@ -1,6 +1,6 @@
 /target
 /node_modules
-/web/main.js
+/web/*.js
 /extensions/system/widgets.js
 /.checks
 /dist

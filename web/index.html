@@ -21,6 +21,7 @@
         </aside>
       </div>
       <div class="dx-topbar-right">
+        <button type="button" class="dx-icon-btn" id="edit" disabled>编辑布局</button>
         <button type="button" class="dx-icon-btn" id="theme-toggle" aria-label="切换为深色主题">
           <svg class="dx-theme-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/>
@@ -30,6 +31,20 @@
       </div>
     </div>
   </header>
+  <div class="dx-tools" hidden>
+    <span role="status"></span>
+    <button class="dx-icon-btn" id="reset">恢复默认</button>
+    <button class="dx-icon-btn" id="cancel" title="Esc">取消</button>
+    <button class="dx-icon-btn" id="save">保存布局</button>
+  </div>
+  <dialog aria-labelledby="adjust-title" id="adjust">
+    <strong id="adjust-title"></strong><p role="status"></p>
+    <div><button data-key="Left">左移</button><button data-key="Right">右移</button>
+      <button data-key="Up">上移</button><button data-key="Down">下移</button>
+      <button data-key="Left" data-size>减宽</button><button data-key="Right" data-size>加宽</button>
+      <button data-key="Up" data-size>减高</button><button data-key="Down" data-size>加高</button>
+      <button id="auto">自动高度</button><button id="done">完成</button></div>
+  </dialog>
   <main></main>
 </body>
 </html>

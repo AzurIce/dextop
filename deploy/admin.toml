@@ -18,7 +18,6 @@ transport = "http"
 urls.overview = "http://127.0.0.1:8788/overview"
 bearer_token_env = "ANALYTICS_READ_TOKEN"
 refresh_ms = 30000
-full_width = true
 
 [[widgets]]
 id = "summary"
@@ -36,6 +35,61 @@ instance = "local"
 widget = "memory"
 
 [[widgets]]
+id = "statistics-controls"
+instance = "analytics"
+widget = "controls"
+
+[[widgets]]
+id = "statistics-requests"
+instance = "analytics"
+widget = "requests"
+
+[[widgets]]
+id = "statistics-pv"
+instance = "analytics"
+widget = "pv"
+
+[[widgets]]
+id = "statistics-uv"
+instance = "analytics"
+widget = "uv"
+
+[[widgets]]
+id = "statistics-duration"
+instance = "analytics"
+widget = "duration"
+
+[[widgets]]
 id = "statistics"
 instance = "analytics"
-widget = "overview" # 按扩展实际声明的 widget ID 填写，query 须为 overview
+widget = "trend"
+
+[[widgets]]
+id = "statistics-scope"
+instance = "analytics"
+widget = "scope"
+
+[[widgets]]
+id = "statistics-paths"
+instance = "analytics"
+widget = "paths"
+
+[[widgets]]
+id = "statistics-sources"
+instance = "analytics"
+widget = "sources"
+
+[[widgets]]
+id = "statistics-http"
+instance = "analytics"
+widget = "http"
+
+[[widgets]]
+id = "statistics-hits"
+instance = "analytics"
+widget = "hits"
+
+[[widgets]]
+id = "statistics-notes"
+instance = "analytics"
+widget = "notes"

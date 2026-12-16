@@ -1,4 +1,4 @@
-export {}
+import {createGrid} from "./editor.js"
 
 type Theme = "light" | "dark"
 
@@ -102,12 +102,12 @@ async function poll(key: string, panels: Panel[]) {
       status(key, "已断线 · " + (data.error || "请求失败"))
       return
     }
-    try {
-      for (const panel of panels) panel.data = data
-      status(key)
-    } catch (error) {
-      status(key, error instanceof Error ? error.message : "组件异常")
+    let message = ""
+    for (const panel of panels) {
+      try { panel.data = data }
+      catch (error) { message = error instanceof Error ? error.message || "组件异常" : "组件异常" }
     }
+    status(key, message)
   } catch {
     status(key, "已断线 · 正在重试")
   }
@@ -116,20 +116,23 @@ async function poll(key: string, panels: Panel[]) {
 async function start() {
   const widgets: Widget[] = await (await fetch("/api/widgets")).json()
   const groups = new Map<string, {panels: Panel[], interval: number}>()
+  const grid = createGrid()
   for (const widget of widgets) {
     await import(widget.module)
     if (!customElements.get(widget.element)) throw Error("组件未注册")
     const panel = document.createElement(widget.element) as Panel
     panel.id = widget.id
-    if (widget.full_width) panel.classList.add("full-width")
+    panel.dataset.dextopInstance = widget.instance
+    panel.dataset.dextopWidget = widget.id
     panel.config = widget.config
     panel.instance = widget.instance
-    document.querySelector("main")!.append(panel)
+    grid.add(panel, widget.full_width)
     const key = widget.instance + "/" + widget.query
     if (!groups.has(key)) groups.set(key, {panels: [], interval: widget.refresh_ms})
     groups.get(key)!.panels.push(panel)
   }
   if (!groups.size) throw Error("未配置组件")
+  grid.start()
   for (const [key, {panels, interval}] of groups) {
     states.set(key, undefined)
     let running = false

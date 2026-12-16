@@ -193,37 +193,133 @@ body {
   flex-shrink: 0;
 }
 
-main {
+[hidden] { display: none !important }
+main, .dx-tools {
   width: min(1168px, calc(100% - 48px));
-  margin: 18px auto 0;
+  margin: 16px auto 0;
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 16px;
+  --gap: 14px;
+  gap: var(--gap);
 }
-
-main > * {
+main {
+  grid-template-columns: repeat(var(--columns, 12), minmax(0, 1fr));
+  align-items: start;
+}
+.dx-card {
+  position: relative;
   min-width: 0;
-  grid-column: var(--panel-columns, span 6);
+  border-radius: 12px;
+  border: 1px solid var(--dx-border);
+  background: var(--dx-surface);
+  box-shadow: var(--dx-shadow-card);
+  overflow-wrap: anywhere;
 }
-
-main > .full-width {
-  grid-column: 1 / -1;
+.dx-card > [data-dextop-widget] {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
 }
-
+.dx-tools {
+  grid-template-columns: 1fr repeat(3, auto);
+  align-items: center;
+  gap: 6px;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin-top: 0;
+  padding: 9px 0;
+  background: var(--dx-bg);
+  color: var(--dx-text-secondary);
+  font-size: 12px;
+}
+#save, #done {
+  background: var(--dx-accent);
+  color: var(--dx-surface);
+}
+.editing {
+  --edit-height: 36px;
+  overflow-anchor: none;
+  margin-top: 6px;
+  padding-bottom: 100px;
+  background-image: linear-gradient(to right, var(--dx-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--dx-grid) 1px, transparent 1px);
+  background-size: calc((100% + var(--gap)) / var(--columns)) 16px;
+}
+.editing .dx-card { scroll-margin-top: 90px; border-color: var(--dx-border-strong) }
+.dx-card > button {
+  display: none;
+  touch-action: none;
+  user-select: none;
+  color: var(--dx-accent);
+  background: var(--dx-surface-subtle);
+  border: 0;
+  font: 500 12px var(--dx-font-sans);
+}
+.editing .dx-card > button { display: flex; align-items: center }
+.move {
+  width: 100%;
+  height: var(--edit-height);
+  padding: 0 10px;
+  gap: 8px;
+  cursor: grab;
+  border-radius: 12px 12px 0 0;
+  box-shadow: inset 0 -1px var(--dx-border);
+}
+.move span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.move::before {
+  content: "";
+  flex: 0 0 10px;
+  height: 15px;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.5px) 0 0 / 5px 5px;
+}
+.dx-card > .resize {
+  position: absolute;
+  z-index: 1;
+  bottom: -7px;
+  right: -6px;
+  width: 32px;
+  height: 32px;
+  justify-content: center;
+  cursor: nwse-resize;
+  border: 1px solid var(--dx-border-strong);
+  border-radius: 10px;
+}
+.preview, button:focus-visible {
+  outline: 2px solid var(--dx-accent);
+  outline-offset: 2px;
+}
+.preview { outline-style: dashed; background: var(--dx-accent-soft) }
+.preview > [inert] { opacity: .6 }
+#adjust {
+  color: var(--dx-text);
+  background: var(--dx-surface);
+  border: 1px solid var(--dx-border);
+  border-radius: 14px;
+  width: min(320px, 95vw);
+}
+#adjust::backdrop { background: rgb(0 0 0 / .28) }
+#adjust p { color: var(--dx-text-secondary); font-size: 12px }
+#adjust div { display: grid; grid-template-columns: repeat(2,1fr); gap: 6px }
+#adjust button {
+  border: 1px solid var(--dx-border);
+  border-radius: 8px;
+  padding: 9px;
+  cursor: pointer;
+  font: inherit;
+}
+#adjust button:not(#done) { background: var(--dx-surface-subtle); color: inherit }
 @media (max-width: 760px) {
-  body {
-    padding-bottom: 24px;
-  }
-  .dx-topbar-inner {
-    width: calc(100% - 24px);
-    min-height: 50px;
-  }
-  main {
-    width: calc(100% - 24px);
-    margin-top: 14px;
-    gap: 16px;
-  }
-  main > * {
-    grid-column: var(--panel-columns, 1 / -1);
-  }
+  .dx-topbar-inner, main, .dx-tools { width: calc(100% - 24px) }
+  main { --gap: 10px; margin-top: 12px }
+  .dx-tools { grid-template-columns: repeat(3, 1fr) }
+  .dx-tools span { grid-column: 1 / -1 }
+  .dx-tools button { justify-content: center; padding: 0 4px; height: 34px }
+  .dx-brand { gap: 3px 8px }
+  .dx-theme-label { display: none }
+}
+@media (max-width: 295px) {
+  .dx-topbar-inner { flex-wrap: wrap }
+  .dx-tools { grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)) }
+  main { display: flex; flex-direction: column; align-items: stretch }
+  .dx-card { width: 100% }
 }

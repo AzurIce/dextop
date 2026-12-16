@@ -47,7 +47,7 @@ target/debug/dextop ext inspect target/demo.dext
 
 ## 同时使用两个实例
 
-以下仅展示布局，另需为对应摘要授予 frontend 和 process。`local` 启动随包进程，`office` 连接已有兼容服务。新增实例时先声明新的 `[instances.名字]`，再追加 `[[widgets]]` 并指向该名字。每个 HTTP 实例按查询名预设完整 URL。任一实例可设置 `full_width = true` 使其每个组件各占整行。
+以下仅展示布局，另需为对应摘要授予 frontend 和 process。`local` 启动随包进程，`office` 连接已有兼容服务。新增实例时先声明新的 `[instances.名字]`，再追加 `[[widgets]]` 并指向该名字。每个 HTTP 实例按查询名预设完整 URL。任一实例可设置 `full_width = true` 使其每个组件默认各占整行。
 
 ```toml
 extensions = ["dist/system.dext"]
@@ -127,10 +127,21 @@ HTTP 实例可设置 `refresh_ms = 30000`，取值 900 至 2147483647 毫秒，�
 
 ## 前端消费
 
-`GET /api/widgets` 返回公开布局数组，每项如 `{"id":"local-cpu","instance":"local","query":"snapshot","element":"system-cpu","module":"/modules/system.js","refresh_ms":1000,"full_width":false,"config":{"title":"本机处理器"}}`。宿主动态 import 对应入口，创建元素，写入 `id`、`config` 和 `instance`，挂载后仅在页面可见时按 refresh_ms（默认 1000 毫秒）按实例与查询分组拉取一次，并设置各元素的 `data`。隐藏时暂停后续轮询，恢复可见时继续，已有请求可正常完成。组件无需自行联网。宿主布局采用 12 列网格，默认组件占 6 列，视口宽度不超过 760px 时占整行。组件可在 `:host` 上设置 `--panel-columns`（如 `span 4`）指定 grid-column，实例的 `full_width = true` 优先。以下为说明属性的最小模块示意，实际实现见 [widgets.ts](../extensions/system/widgets.ts)。
+`GET /api/widgets` 返回公开布局数组，每项如 `{"id":"local-cpu","instance":"local","query":"snapshot","element":"system-cpu","module":"/modules/system.js","refresh_ms":1000,"full_width":false,"config":{"title":"本机处理器"}}`。宿主动态 import 对应入口，创建元素，写入 `id`、`config` 和 `instance`，挂载后仅在页面可见时按 refresh_ms（默认 1000 毫秒）按实例与查询分组拉取一次，并设置各元素的 `data`。隐藏时暂停后续轮询，恢复可见时继续，已有请求可正常完成。组件无需自行联网。
+
+### 卡片布局
+
+每个配置的 widget 各占一张卡。挂载到 DOM 前，宿主还会设置元素的 `dataset.dextopInstance`（公开的实例名）和 `dataset.dextopWidget`（配置项的稳定 id）。同一模块中可用前者作为 Map 的键共享同实例的筛选状态，实例间应隔离。布局按二者组合标识，改名视为新卡。拖动、缩放和切换断点只更新布局，元素保持挂载。
+
+组件类可声明静态属性 `dextopCard`，各字段可省略。宿主用 `title` 作为编辑短标题，缺省显示 id。桌面使用 12 列，`width` 和 `minWidth` 是 1–12 的整数，默认分别为 6 和 2。视口不超过 760px 时使用独立的 2 列布局，`mobileWidth` 和 `mobileMinWidth` 是 1–2 的整数，默认分别为 2 和 1。非法值回退到默认值，初始宽度至少为对应最小宽度。实例的 `full_width = true` 让默认宽度为整行，用户可继续调整。小于 296px 的视口按手机布局顺序单列展示。
+
+宿主提供外边框、背景、圆角，不给内容加 padding。组件自行留紧凑内边距，避免重复外框。按实际可用宽度用容器查询或 ResizeObserver 重排，避免按整页宽度假设卡片尺寸。自然高度随内容决定。用户设置高度时，宿主在组件上设置 `--dx-card-height`（内容可用高度，单位 px，不含宿主外框和编辑条），恢复自动高度时移除。建议用 `min-height: var(--dx-card-height, 0px)`，并在图表容器用 flex 分配剩余高度。保留可读最小高度，允许内容撑高。避免在观察回调中按测得的自身高度继续增高。
+
+以下为说明属性的最小模块示意，实际实现见 [widgets.ts](../extensions/system/widgets.ts)。
 
 ```js
 customElements.define("system-cpu", class extends HTMLElement {
+  static dextopCard = {title: "处理器", width: 3, minWidth: 2, mobileWidth: 1, mobileMinWidth: 1}
   set data(snapshot) {
     if (!Number.isFinite(snapshot?.cpu_percent)) throw Error("快照格式异常")
     this.textContent = (this.config.title ?? this.instance) + " " +

@@ -19,93 +19,13 @@ function validate(s: Snapshot) {
   if (Math.abs(Date.now() - s.sampled_at_ms) > 5000) throw Error("数据过期或时钟偏差")
 }
 
-const cardStyle = `
-  *, *::before, *::after { box-sizing: border-box }
-  :host {
-    display: block;
-    min-width: 0;
-    background: var(--dx-surface, #ffffff);
-    border: 1px solid var(--dx-border, rgba(15, 23, 42, 0.08));
-    border-radius: 12px;
-    box-shadow: var(--dx-shadow-card, 0 1px 2px rgba(15, 23, 42, 0.03));
-    overflow: hidden;
-  }
-  .bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px 16px;
-    padding: 8px 16px;
-    min-height: 52px;
-    flex-wrap: wrap;
-  }
-  .bar:not(.has-overview) {
-    justify-content: flex-start;
-  }
-  .bar-left {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-  }
-  .bar:not(.has-overview) .bar-left {
-    display: none;
-  }
-  .bar-right {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin-left: auto;
-    min-width: 0;
-  }
-  .bar:not(.has-overview) .bar-right {
-    margin-left: 0;
-  }
-  @media (max-width: 650px) {
-    .bar {
-      padding: 8px 12px;
-      gap: 6px 8px;
-      min-height: 48px;
-    }
-    .bar-right {
-      width: 100%;
-      margin-left: 0;
-      gap: 4px;
-    }
-  }
-`
-
-function dockIntoCard(el: HTMLElement, instance: string, slotName: "overview" | "metric") {
-  const parent = el.parentElement
-  if (!parent || parent.tagName !== "MAIN") return
-  let card = el.previousElementSibling as HTMLElement | null
-  if (!card || card.dataset.systemInstance !== instance) {
-    card = document.createElement("div")
-    card.dataset.systemInstance = instance
-    card.classList.add("full-width")
-    card.style.setProperty("--panel-columns", "1 / -1")
-    const shadow = card.attachShadow({mode: "open"})
-    shadow.innerHTML = `<style>${cardStyle}</style>
-      <div class="bar">
-        <div class="bar-left"><slot name="overview"></slot></div>
-        <div class="bar-right"><slot name="metric"></slot></div>
-      </div>
-      <slot name="drawer"></slot>`
-    const bar = shadow.querySelector<HTMLElement>(".bar")!
-    const overviewSlot = shadow.querySelector<HTMLSlotElement>('slot[name="overview"]')!
-    const syncOverview = () => bar.classList.toggle("has-overview", overviewSlot.assignedElements().length > 0)
-    overviewSlot.addEventListener("slotchange", syncOverview)
-    el.before(card)
-  }
-  el.slot = slotName
-  card.append(el)
-}
-
 const common = `
   *, *::before, *::after { box-sizing: border-box }
   :host {
     display: block;
     min-width: 0;
+    container-type: inline-size;
+    min-height: var(--dx-card-height, 0px);
     color: var(--dx-text, #141517);
     font-family: var(--dx-font-sans, system-ui, sans-serif);
     font-variant-numeric: tabular-nums;
@@ -114,6 +34,7 @@ const common = `
 `
 
 class Overview extends HTMLElement {
+  static dextopCard = {title:"主机", width:5, minWidth:3, mobileWidth:2, mobileMinWidth:1}
   instance!: string
   root = this.attachShadow({mode: "open"})
   mounted = false
@@ -123,6 +44,8 @@ class Overview extends HTMLElement {
       this.mounted = true
       this.root.innerHTML = `<style>${common}
         .host-id {
+          min-height: max(54px, var(--dx-card-height, 0px));
+          padding: 8px 14px;
           display: flex;
           align-items: center;
           gap: 4px 10px;
@@ -147,7 +70,7 @@ class Overview extends HTMLElement {
           font-variant-numeric: tabular-nums;
           font-size: 12px;
           color: var(--dx-text-muted, #767c87);
-          white-space: nowrap;
+          min-width: 0;
         }
       </style>
       <div class="host-id">
@@ -157,7 +80,6 @@ class Overview extends HTMLElement {
       </div>`
       this.root.querySelector("small span")!.textContent = this.instance
     }
-    dockIntoCard(this, this.instance, "overview")
   }
 
   set data(s: Snapshot) {
@@ -255,7 +177,7 @@ const analysisStyle = `
   *, *::before, *::after { box-sizing: border-box }
   :host {
     display: block;
-    border-top: 1px solid var(--dx-border, rgba(15, 23, 42, 0.08));
+
     padding: 16px;
     background: var(--dx-surface-subtle, #fafafb);
     color: var(--dx-text, #141517);
@@ -265,6 +187,11 @@ const analysisStyle = `
     overflow-wrap: anywhere;
   }
   :host([hidden]), [hidden] { display: none !important }
+  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px }
+  header button {
+    padding:6px 12px; color:inherit; background:var(--dx-surface);
+    border:1px solid var(--dx-border-strong); border-radius:7px; cursor:pointer
+  }
   .toolbar {
     display: flex;
     align-items: center;
@@ -581,19 +508,24 @@ const analysisStyle = `
 `
 
 class Analysis {
+  dialog = document.createElement("dialog")
   element = document.createElement("section")
   root = this.element.attachShadow({mode: "open"})
-  owner?: Metric
   memory = false
   period: Period = "live"
   groups = new Map<string, HTMLElement>()
   timer?: number
 
-  constructor() {
-    this.element.hidden = true
-    this.element.slot = "drawer"
+  constructor(private owner: Metric) {
+    this.dialog.setAttribute("aria-label", "服务资源分析")
+    this.dialog.append(this.element)
+    this.dialog.onclose = () => {
+      clearTimeout(this.timer)
+      this.owner.root.querySelector("details")!.open = false
+    }
     this.element.setAttribute("aria-label", "服务资源分析")
     this.root.innerHTML = `<style>${analysisStyle}</style>
+      <header><b>服务资源分析</b><button type="button">关闭</button></header>
       <div class="toolbar">
         <div class="toolbar-left">
           <nav class="seg" aria-label="资源"><button type="button">CPU</button><button type="button">内存</button></nav>
@@ -604,11 +536,11 @@ class Analysis {
       <footer></footer><div class="trend"></div>
       <div class="row head"><span>已配置服务</span><span class="key"></span><span></span><span></span></div>
       <div id="rows"></div><small class="notes"></small>`
+    this.root.querySelector("header button")!.addEventListener("click", () => this.dialog.close())
     this.root.querySelectorAll<HTMLButtonElement>("nav button").forEach((button, i) => {
       button.onclick = () => {
         if (i < 2) {
           this.memory = i === 1
-          this.syncOwnerForMetric(this.memory)
         } else {
           this.period = (["live", "mean", "peak"] as const)[i - 2]
         }
@@ -616,25 +548,6 @@ class Analysis {
       }
     })
     this.root.querySelector("input")!.onchange = () => this.render()
-  }
-
-  syncOwnerForMetric(memory: boolean) {
-    const parent = this.element.parentElement
-    if (!parent || !this.owner) return
-    const peer = Array.from(parent.children).find(
-      (el): el is Metric => el instanceof Metric && el.instance === this.owner!.instance && el.memory === memory
-    )
-    if (!peer || peer === this.owner || !peer.points.length) return
-    const prev = this.owner
-    this.owner = peer
-    prev.setOpen(false)
-    peer.setOpen(true)
-  }
-
-  close() {
-    clearTimeout(this.timer)
-    this.owner = undefined
-    this.element.hidden = true
   }
 
   renderTrend(frames: Frame[], legacy: boolean) {
@@ -667,7 +580,6 @@ class Analysis {
   }
 
   render() {
-    if (!this.owner) return
     const frames = this.owner.points
     const latest = frames.at(-1)
     const hasSchema = Boolean(this.owner.schema)
@@ -810,6 +722,7 @@ class Analysis {
 }
 
 class Metric extends HTMLElement {
+  static dextopCard = {title:"处理器", width:3, minWidth:2, mobileWidth:1, mobileMinWidth:1}
   config!: { title?: string }
   instance!: string
   points: Frame[] = []
@@ -821,23 +734,31 @@ class Metric extends HTMLElement {
 
   get memory() { return false }
 
-  setOpen(open: boolean) {
-    const details = this.root.querySelector("details")
-    if (details && details.open !== open) details.open = open
-  }
-
   connectedCallback() {
     if (!this.mounted) {
       this.mounted = true
       this.root.innerHTML = `<style>${common}
-        :host { display: inline-block; max-width: 100% }
+        dialog {
+          border: 1px solid var(--dx-border);
+          color: inherit;
+          background: var(--dx-surface-subtle);
+          padding: 0;
+          border-radius: 12px;
+          width: min(1024px, calc(100vw - 20px));
+          max-width: none;
+          max-height: 92dvh;
+          overscroll-behavior: contain;
+        }
+        dialog::backdrop { background: rgb(10 16 24 / .36) }
         details { display: block; max-width: 100% }
         summary {
           display: inline-flex;
           align-items: center;
           gap: 8px;
-          min-height: 36px;
-          padding: 6px 10px;
+          min-height: max(54px, var(--dx-card-height, 0px));
+          width: 100%;
+          flex-wrap: wrap;
+          padding: 8px 14px;
           border-radius: 8px;
           border: 1px solid transparent;
           background: transparent;
@@ -864,10 +785,10 @@ class Metric extends HTMLElement {
           font-size: 12px;
           font-weight: 400;
           color: var(--dx-text-muted, #767c87);
-          white-space: nowrap;
+          min-width: 0;
         }
         .mini-bar {
-          width: 40px;
+          flex: 1 0 24px;
           height: 4px;
           border-radius: 99px;
           background: var(--dx-track, #eeeff1);
@@ -908,16 +829,16 @@ class Metric extends HTMLElement {
           transform: rotate(180deg);
           color: var(--dx-accent, #255c99);
         }
-        @media (max-width: 420px) {
-          summary {
-            padding: 6px 8px;
-            gap: 6px;
-            min-height: 38px;
-            flex-wrap: wrap;
-          }
-          .mini-bar { width: 28px }
+        @container (max-width: 330px) {
+          summary { padding: 8px 10px; gap: 4px 6px }
+          .capacity { font-size: 11px; white-space: normal; order: 5; width: 100% }
           strong { font-size: 13px }
-          .capacity { font-size: 11px }
+        }
+        @container (max-width: 215px) {
+          summary { display: flex; justify-content: space-between; padding: 8px; min-height: max(62px, var(--dx-card-height, 0px)) }
+          .mini-bar { order: 6; flex-basis: 100%; align-self: end }
+          .label { font-size: 11px }
+          .capacity { font-size: 10px; letter-spacing: -.04em }
         }
       </style>
       <details>
@@ -934,38 +855,21 @@ class Metric extends HTMLElement {
       this.root.querySelector("summary")!.title = `${this.instance} · ${title} 最近 60 秒`
       this.root.querySelector("details")!.ontoggle = () => this.renderHistory()
     }
-    dockIntoCard(this, this.instance, "metric")
-  }
-
-  ensureAnalysis(): Analysis {
-    if (this.analysis) return this.analysis
-    const card = this.parentElement
-    const peers = card
-      ? Array.from(card.children).filter((el): el is Metric => el instanceof Metric && el.instance === this.instance)
-      : [this]
-    const existing = peers.find(p => p.analysis)?.analysis
-    const analysis = existing ?? new Analysis()
-    for (const peer of peers) peer.analysis = analysis
-    if (!existing) {
-      if (card?.dataset.systemInstance === this.instance) card.append(analysis.element)
-      else this.after(analysis.element)
-    }
-    return analysis
   }
 
   renderHistory() {
-    const open = this.root.querySelector("details")!.open
-    if (!open) {
-      if (this.analysis?.owner === this) this.analysis.close()
+    if (!this.root.querySelector("details")!.open) {
+      this.analysis?.dialog.close()
       return
     }
-    const panel = this.ensureAnalysis()
-    if (panel.owner !== this) {
-      const prev = panel.owner
-      panel.owner = this
+    if (!this.analysis) {
+      this.analysis = new Analysis(this)
+      this.root.append(this.analysis.dialog)
+    }
+    const panel = this.analysis
+    if (!panel.dialog.open) {
       panel.memory = this.memory
-      panel.element.hidden = false
-      prev?.setOpen(false)
+      panel.dialog.showModal()
     }
     panel.render()
   }
@@ -983,7 +887,7 @@ class Metric extends HTMLElement {
       const schema = JSON.stringify([profile.cores, ...profile.services.map(r => [r.group, r.name])])
       if (this.schema && schema !== this.schema) {
         this.points = []
-        if (this.analysis?.owner === this) this.analysis.groups.clear()
+        this.analysis?.groups.clear()
       }
       this.schema = schema
     }
@@ -995,10 +899,13 @@ class Metric extends HTMLElement {
       this.root.querySelector(".capacity")!.textContent =
         `${gib(s.memory_used_bytes)} / ${gib(s.memory_total_bytes)} GiB`
     }
-    this.renderHistory()
+    if (this.analysis?.dialog.open) this.analysis.render()
   }
 }
 
 customElements.define("system-overview", Overview)
 customElements.define("system-cpu", Metric)
-customElements.define("system-memory", class extends Metric { get memory() { return true } })
+customElements.define("system-memory", class extends Metric {
+  static dextopCard = {...Metric.dextopCard, title:"内存", width:4}
+  get memory() { return true }
+})

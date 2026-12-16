@@ -44,11 +44,11 @@ async function run(browser) {
   })
   const cpu = page.locator("system-cpu summary").first()
   const ram = page.locator("system-memory summary").first()
-  const card = page.locator("main > [data-system-instance]").first()
-  const panel = page.locator('main section[aria-label="服务资源分析"]').first()
+  const card = page.locator("main > article").first()
+  const panel = page.locator('main dialog[open] section[aria-label="服务资源分析"]').first()
   const themeBtn = page.locator("#theme-toggle")
   const feed = data => page.evaluate(s => {
-    for (const el of document.querySelectorAll("main [id]")) el.data = s
+    for (const el of document.querySelectorAll("main [data-dextop-widget]")) el.data = s
   }, data)
   const goto = async () => {
     await page.goto(url)
@@ -159,7 +159,7 @@ async function run(browser) {
   }
 
   // 4. Light theme: responsive checks (1366, 390, 320), collapsed & expanded.
-  for (const width of [1366, 390, 320]) {
+  for (const width of [1366, 860, 390, 320]) {
     await page.setViewportSize({width, height: width === 1366 ? 768 : 844})
     assert((await page.locator("main").boundingBox()).height < (width === 1366 ? 85 : 145))
     await screenshot("light-" + width + "-closed")
@@ -168,13 +168,13 @@ async function run(browser) {
     const mainBox = await page.locator("main").boundingBox()
     const cardBox = await card.boundingBox()
     const panelBox = await panel.boundingBox()
-    assert(Math.abs(cardBox.width - mainBox.width) < 1)
-    assert(Math.abs(panelBox.width - (cardBox.width - 2)) <= 1)
+    assert(width > 760 ? cardBox.width < mainBox.width / 2 : Math.abs(cardBox.width - mainBox.width) < 1)
+    assert(panelBox.width >= mainBox.width * .85)
     // Verify two separate segmented controls, each with 1 active button.
     assert.equal(await panel.locator('nav[aria-label="资源"] button[aria-pressed="true"]').count(), 1)
     assert.equal(await panel.locator('nav[aria-label="时间"] button[aria-pressed="true"]').count(), 1)
     await screenshot("light-" + width + "-memory")
-    await ram.tap()
+    await panel.getByText("关闭").click()
     await panel.waitFor({state:"hidden"})
   }
 
@@ -189,7 +189,7 @@ async function run(browser) {
   await screenshot("dark-1366-cpu")
   await page.setViewportSize({width: 390, height: 844})
   await screenshot("dark-390-cpu")
-  await cpu.click()
+  await page.keyboard.press("Escape")
   await panel.waitFor({state:"hidden"})
   await themeBtn.click()
   await page.setViewportSize({width: 320, height: 844})
@@ -205,7 +205,7 @@ async function run(browser) {
   const next = {...sample(61), host:"test-node"}
   next.profile.services[3].cpu_us = 500000
   const y = await page.evaluate(() => {
-    document.body.style.paddingBottom = "700px"
+    document.body.style.paddingBottom = "1100px"
     scrollTo(0, 190)
     return scrollY
   })
@@ -277,9 +277,10 @@ async function run(browser) {
     if (layout === "legacy") await page.getByText("正在积累样本").waitFor()
     else await panel.waitFor()
     if (layout === "double") {
+      await page.keyboard.press("Escape")
       await page.locator("system-memory summary").last().click()
       await page.locator('section[aria-label="服务资源分析"]').nth(1).waitFor()
-      assert.equal(await page.locator('section[aria-label="服务资源分析"]:visible').count(), 2)
+      assert.equal(await page.locator('section[aria-label="服务资源分析"]:visible').count(), 1)
     }
   }
   assert.deepEqual(errors, [])

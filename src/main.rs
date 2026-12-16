@@ -228,6 +228,20 @@ fn load_with_idle(config: Config, idle: Duration) -> Result<(Router, Arc<Registr
             )),
         )
         .route(
+            "/layout.js",
+            get((
+                [(header::CONTENT_TYPE, "text/javascript")],
+                include_str!("../web/layout.js"),
+            )),
+        )
+        .route(
+            "/editor.js",
+            get((
+                [(header::CONTENT_TYPE, "text/javascript")],
+                include_str!("../web/editor.js"),
+            )),
+        )
+        .route(
             "/style.css",
             get((
                 [(header::CONTENT_TYPE, "text/css")],

@@ -159,6 +159,8 @@ widget = "test"
     for path in [
         "",
         "main.js",
+        "layout.js",
+        "editor.js",
         "style.css",
         "modules/fixture.js",
         "api/widgets",
@@ -206,6 +208,8 @@ widget = "test"
     for path in [
         "",
         "main.js",
+        "layout.js",
+        "editor.js",
         "style.css",
         "modules/fixture.js",
         "api/widgets",

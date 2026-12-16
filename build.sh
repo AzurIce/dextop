@@ -9,4 +9,4 @@ if [ -z "${RUSTFLAGS:-}" ] && command -v cc >/dev/null; then
 fi
 npm ci
 npm run build
-cargo test --workspace --locked
+npm test
