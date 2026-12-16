@@ -9,6 +9,24 @@ interface Snapshot {
   memory_total_bytes: number
 }
 
+interface Service {
+  name: string
+  group: string
+  cpu_us: number | null
+  bytes: number | null
+  file: number | null
+}
+
+interface Profile {
+  cores: number
+  elapsed_us: number | null
+  services: Service[]
+}
+
+type Point = { time: number, value: number }
+type Frame = { time: number, cpu: number, ram: number, profile?: Profile }
+type Period = "live" | "mean" | "peak"
+
 function validate(s: Snapshot) {
   if (!s || typeof s.host !== "string" || !s.host ||
       !Number.isSafeInteger(s.sampled_at_ms) ||
@@ -19,80 +37,16 @@ function validate(s: Snapshot) {
   if (Math.abs(Date.now() - s.sampled_at_ms) > 5000) throw Error("数据过期或时钟偏差")
 }
 
-const common = `
-  *, *::before, *::after { box-sizing: border-box }
-  :host {
-    display: block;
-    min-width: 0;
-    container-type: inline-size;
-    min-height: var(--dx-card-height, 0px);
-    color: var(--dx-text, #141517);
-    font-family: var(--dx-font-sans, system-ui, sans-serif);
-    font-variant-numeric: tabular-nums;
-    overflow-wrap: anywhere;
-  }
-`
-
-class Overview extends HTMLElement {
-  static dextopCard = {title:"主机", width:5, minWidth:3, mobileWidth:2, mobileMinWidth:1}
-  instance!: string
-  root = this.attachShadow({mode: "open"})
-  mounted = false
-
-  connectedCallback() {
-    if (!this.mounted) {
-      this.mounted = true
-      this.root.innerHTML = `<style>${common}
-        .host-id {
-          min-height: max(54px, var(--dx-card-height, 0px));
-          padding: 8px 14px;
-          display: flex;
-          align-items: center;
-          gap: 4px 10px;
-          flex-wrap: wrap;
-          min-width: 0;
-        }
-        .dot {
-          width: 6px;
-          height: 6px;
-          border-radius: 999px;
-          background: var(--dx-ok, #1b7f4b);
-          flex-shrink: 0;
-        }
-        b {
-          font-size: 14px;
-          font-weight: 500;
-          line-height: 1.3;
-          color: var(--dx-text, #141517);
-        }
-        small {
-          font-family: var(--dx-font-mono, ui-monospace, monospace);
-          font-variant-numeric: tabular-nums;
-          font-size: 12px;
-          color: var(--dx-text-muted, #767c87);
-          min-width: 0;
-        }
-      </style>
-      <div class="host-id">
-        <span class="dot" aria-hidden="true"></span>
-        <b>—</b>
-        <small><span></span> · <time>—</time></small>
-      </div>`
-      this.root.querySelector("small span")!.textContent = this.instance
-    }
-  }
-
-  set data(s: Snapshot) {
-    validate(s)
-    this.root.querySelector("b")!.textContent = s.host
-    const time = this.root.querySelector("time")!
-    const date = new Date(s.sampled_at_ms)
-    time.dateTime = date.toISOString()
-    time.textContent = date.toLocaleTimeString("zh-CN", {hour12: false})
-  }
+function validProfile(p?: Profile): p is Profile {
+  const counter = (n: number | null) => n === null || (Number.isSafeInteger(n) && n >= 0)
+  return !!p && Number.isSafeInteger(p.cores) && p.cores > 0 && counter(p.elapsed_us)
+    && Array.isArray(p.services) && p.services.length > 0 && p.services.length <= 64
+    && (p.elapsed_us === null || p.elapsed_us >= 200000 && p.elapsed_us <= 5000000)
+    && p.services.every(s => s && typeof s.name === "string" && s.name.length && typeof s.group === "string" && s.group.length
+      && counter(s.bytes) && counter(s.file) && counter(s.cpu_us)
+      && (s.cpu_us === null || p.elapsed_us !== null && s.cpu_us <= p.elapsed_us * p.cores))
+    && new Set(p.services.map(s => s.name)).size === p.services.length
 }
-
-type Point = { time: number, value: number }
 
 function chart(points: Point[], range?: [number, number]) {
   const first = points[0].time
@@ -113,34 +67,6 @@ function chart(points: Point[], range?: [number, number]) {
       stroke-linejoin="round" stroke-linecap="round"/>
   </svg>`
 }
-
-interface Service {
-  name: string
-  group: string
-  cpu_us: number | null
-  bytes: number | null
-  file: number | null
-}
-
-interface Profile {
-  cores: number
-  elapsed_us: number | null
-  services: Service[]
-}
-
-function validProfile(p?: Profile): p is Profile {
-  const counter = (n: number | null) => n === null || (Number.isSafeInteger(n) && n >= 0)
-  return !!p && Number.isSafeInteger(p.cores) && p.cores > 0 && counter(p.elapsed_us)
-    && Array.isArray(p.services) && p.services.length > 0 && p.services.length <= 64
-    && (p.elapsed_us === null || p.elapsed_us >= 200000 && p.elapsed_us <= 5000000)
-    && p.services.every(s => s && typeof s.name === "string" && s.name.length && typeof s.group === "string" && s.group.length
-      && counter(s.bytes) && counter(s.file) && counter(s.cpu_us)
-      && (s.cpu_us === null || p.elapsed_us !== null && s.cpu_us <= p.elapsed_us * p.cores))
-    && new Set(p.services.map(s => s.name)).size === p.services.length
-}
-
-type Frame = { time: number, cpu: number, ram: number, profile?: Profile }
-type Period = "live" | "mean" | "peak"
 
 // Sum a complete group at each instant before reducing across time.
 function measure(frames: Frame[], indices: number[], memory: boolean, period: Period) {
@@ -173,24 +99,149 @@ function measure(frames: Frame[], indices: number[], memory: boolean, period: Pe
 type Reading = ReturnType<typeof measure> & { name: string }
 function descending(a: Reading, b: Reading) { return (b.value ?? -1) - (a.value ?? -1) }
 
-const analysisStyle = `
+const hostStyle = `
   *, *::before, *::after { box-sizing: border-box }
   :host {
     display: block;
-
-    padding: 16px;
-    background: var(--dx-surface-subtle, #fafafb);
+    min-width: 0;
+    container-type: inline-size;
     color: var(--dx-text, #141517);
     font-family: var(--dx-font-sans, system-ui, sans-serif);
     font-variant-numeric: tabular-nums;
-    overflow-anchor: none;
     overflow-wrap: anywhere;
   }
-  :host([hidden]), [hidden] { display: none !important }
-  header { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px }
-  header button {
-    padding:6px 12px; color:inherit; background:var(--dx-surface);
-    border:1px solid var(--dx-border-strong); border-radius:7px; cursor:pointer
+  [hidden] { display: none !important }
+  :focus-visible {
+    outline: 2px solid var(--dx-accent, #255c99);
+    outline-offset: 2px;
+  }
+
+  /* Compact Single-Line Host Bar */
+  .host-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    padding: 10px 16px;
+    min-height: 54px;
+    flex-wrap: wrap;
+  }
+  .host-id {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--dx-ok, #1b7f4b);
+    flex-shrink: 0;
+  }
+  .host-name {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--dx-text, #141517);
+  }
+  .host-meta {
+    font-family: var(--dx-font-mono, ui-monospace, monospace);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--dx-text-muted, #767c87);
+    min-width: 0;
+  }
+  .host-metrics {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-left: auto;
+    min-width: 0;
+  }
+  .metric-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--dx-text, #141517);
+    font-family: inherit;
+    padding: 5px 10px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    max-width: 100%;
+    min-width: 0;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+  @media (hover: hover) {
+    .metric-btn:hover {
+      background: var(--dx-hover, #f3f4f6);
+    }
+  }
+  .metric-btn.active {
+    background: var(--dx-accent-soft, rgba(37, 92, 153, 0.08));
+    border-color: var(--dx-border-strong, rgba(15, 23, 42, 0.14));
+  }
+  .metric-label {
+    font-size: 12px;
+    color: var(--dx-text-muted, #767c87);
+    white-space: nowrap;
+  }
+  .mini-bar {
+    width: 42px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--dx-track, #eeeff1);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .mini-fill {
+    display: block;
+    height: 100%;
+    width: 0%;
+    border-radius: 99px;
+    background: var(--dx-bar-fill, #33679e);
+  }
+  .metric-val {
+    font-family: var(--dx-font-mono, ui-monospace, monospace);
+    font-variant-numeric: tabular-nums;
+    font-size: 13.5px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--dx-text, #141517);
+    white-space: nowrap;
+  }
+  .metric-sub {
+    font-family: var(--dx-font-mono, ui-monospace, monospace);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--dx-text-muted, #767c87);
+    white-space: nowrap;
+  }
+  .chevron {
+    display: block;
+    width: 12px;
+    height: 12px;
+    color: var(--dx-text-muted, #767c87);
+    flex-shrink: 0;
+    transition: transform 160ms ease, color 160ms ease;
+  }
+  .metric-btn.active .chevron {
+    transform: rotate(180deg);
+    color: var(--dx-accent, #255c99);
+  }
+
+  /* In-place Service Analysis Drawer */
+  .drawer {
+    border-top: 1px solid var(--dx-border, rgba(15, 23, 42, 0.08));
+    padding: 16px;
+    background: var(--dx-surface-subtle, #fafafb);
+    border-radius: 0 0 11px 11px;
+    overflow-anchor: none;
   }
   .toolbar {
     display: flex;
@@ -240,10 +291,6 @@ const analysisStyle = `
     color: var(--dx-text, #141517);
     font-weight: 500;
     box-shadow: var(--dx-shadow-seg, 0 1px 2px rgba(15, 23, 42, 0.07));
-  }
-  :focus-visible {
-    outline: 2px solid var(--dx-accent, #255c99);
-    outline-offset: 2px;
   }
   .check-label {
     display: inline-flex;
@@ -445,9 +492,20 @@ const analysisStyle = `
     color: var(--dx-c-error, #c23934);
     font-weight: 500;
   }
-  @media (max-width: 650px) {
-    :host {
-      padding: 12px;
+
+  /* Half-width (6-col desktop ~577px) & tablet container adaptations */
+  @container (max-width: 640px) {
+    .host-bar {
+      padding: 10px 14px;
+      gap: 6px 12px;
+    }
+    .host-metrics {
+      width: 100%;
+      margin-left: 0;
+      gap: 4px 8px;
+    }
+    .drawer {
+      padding: 12px 14px;
     }
     .toolbar {
       gap: 8px;
@@ -505,52 +563,225 @@ const analysisStyle = `
       font-size: 11px;
     }
   }
+
+  /* Mobile (390px / 320px viewport) container adaptations */
+  @container (max-width: 390px) {
+    .host-bar {
+      padding: 10px 12px;
+      gap: 6px;
+    }
+    .metric-btn {
+      padding: 5px 8px;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .mini-bar {
+      width: 32px;
+    }
+    .metric-val {
+      font-size: 13px;
+    }
+    .metric-sub {
+      font-size: 11px;
+      white-space: normal;
+    }
+    .drawer {
+      padding: 12px;
+    }
+    .seg {
+      flex-wrap: wrap;
+    }
+    .seg button {
+      padding: 0 7px;
+      font-size: 11.5px;
+    }
+    .row {
+      grid-template-columns: minmax(0, 1fr) 60px 64px;
+      gap: 4px 6px;
+      font-size: 12.5px;
+    }
+    .num {
+      font-size: 12px;
+    }
+  }
+
+  /* Ultra-narrow (< 280px) safety net */
+  @container (max-width: 280px) {
+    .metric-btn {
+      width: 100%;
+      justify-content: space-between;
+    }
+    .row {
+      grid-template-columns: minmax(0, 1fr) 52px 54px;
+      font-size: 12px;
+    }
+  }
 `
 
-class Analysis {
-  dialog = document.createElement("dialog")
-  element = document.createElement("section")
-  root = this.element.attachShadow({mode: "open"})
+class SystemHost extends HTMLElement {
+  static dextopCard = {title: "系统资源"}
+  config!: { title?: string }
+  instance!: string
+  root = this.attachShadow({mode: "open"})
+  mounted = false
+  points: Frame[] = []
+  schema = ""
+  hostName = ""
+  open = false
   memory = false
   period: Period = "live"
   groups = new Map<string, HTMLElement>()
   timer?: number
 
-  constructor(private owner: Metric) {
-    this.dialog.setAttribute("aria-label", "服务资源分析")
-    this.dialog.append(this.element)
-    this.dialog.onclose = () => {
-      clearTimeout(this.timer)
-      this.owner.root.querySelector("details")!.open = false
-    }
-    this.element.setAttribute("aria-label", "服务资源分析")
-    this.root.innerHTML = `<style>${analysisStyle}</style>
-      <header><b>服务资源分析</b><button type="button">关闭</button></header>
-      <div class="toolbar">
-        <div class="toolbar-left">
-          <nav class="seg" aria-label="资源"><button type="button">CPU</button><button type="button">内存</button></nav>
-          <nav class="seg" aria-label="时间"><button type="button">实时</button><button type="button">近 60 秒平均</button><button type="button">近 60 秒峰值</button></nav>
+  connectedCallback() {
+    if (this.mounted) return
+    this.mounted = true
+    this.root.innerHTML = `<style>${hostStyle}</style>
+      <div class="host-bar">
+        <div class="host-id">
+          <span class="dot" aria-hidden="true"></span>
+          <strong class="host-name">—</strong>
+          <span class="host-meta"><span class="instance"></span> · <time>—</time></span>
         </div>
-        <label class="check-label"><input type="checkbox" checked><span>按用途分组</span></label>
+        <div class="host-metrics">
+          <button type="button" class="metric-btn" data-metric="cpu" aria-expanded="false">
+            <span class="metric-label">CPU</span>
+            <span class="mini-bar" aria-hidden="true"><span class="mini-fill"></span></span>
+            <strong class="metric-val">—</strong>
+            <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+          </button>
+          <button type="button" class="metric-btn" data-metric="memory" aria-expanded="false">
+            <span class="metric-label">内存</span>
+            <span class="mini-bar" aria-hidden="true"><span class="mini-fill"></span></span>
+            <strong class="metric-val">—</strong>
+            <span class="metric-sub">— / — GiB</span>
+            <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
+          </button>
+        </div>
       </div>
-      <footer></footer><div class="trend"></div>
-      <div class="row head"><span>已配置服务</span><span class="key"></span><span></span><span></span></div>
-      <div id="rows"></div><small class="notes"></small>`
-    this.root.querySelector("header button")!.addEventListener("click", () => this.dialog.close())
+      <section class="drawer" aria-label="服务资源分析" hidden>
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <nav class="seg" aria-label="资源"><button type="button">CPU</button><button type="button">内存</button></nav>
+            <nav class="seg" aria-label="时间"><button type="button">实时</button><button type="button">近 60 秒平均</button><button type="button">近 60 秒峰值</button></nav>
+          </div>
+          <label class="check-label"><input type="checkbox" checked><span>按用途分组</span></label>
+        </div>
+        <footer></footer>
+        <div class="trend"></div>
+        <div class="row head"><span>已配置服务</span><span class="key"></span><span></span><span></span></div>
+        <div id="rows"></div>
+        <small class="notes"></small>
+      </section>`
+
+    this.root.querySelector(".instance")!.textContent = this.instance || "local"
+
+    const cpuBtn = this.metricBtn("cpu")
+    const memBtn = this.metricBtn("memory")
+    cpuBtn.title = `${this.instance} · CPU 最近 60 秒`
+    memBtn.title = `${this.instance} · 内存 最近 60 秒`
+    cpuBtn.onclick = () => this.toggleMetric(false)
+    memBtn.onclick = () => this.toggleMetric(true)
+
     this.root.querySelectorAll<HTMLButtonElement>("nav button").forEach((button, i) => {
       button.onclick = () => {
         if (i < 2) {
           this.memory = i === 1
+          this.syncMetricButtons()
         } else {
           this.period = (["live", "mean", "peak"] as const)[i - 2]
         }
-        this.render()
+        this.renderDrawer()
       }
     })
-    this.root.querySelector("input")!.onchange = () => this.render()
+    this.root.querySelector("input")!.onchange = () => this.renderDrawer()
+
+    this.root.addEventListener("keydown", e => {
+      if ((e as KeyboardEvent).key === "Escape" && this.open) {
+        e.stopPropagation()
+        const activeBtn = this.metricBtn(this.memory ? "memory" : "cpu")
+        this.setOpen(false)
+        activeBtn.focus({preventScroll: true})
+      }
+    })
   }
 
-  renderTrend(frames: Frame[], legacy: boolean) {
+  disconnectedCallback() {
+    clearTimeout(this.timer)
+  }
+
+  private metricBtn(kind: "cpu" | "memory") {
+    return this.root.querySelector<HTMLButtonElement>(`.metric-btn[data-metric="${kind}"]`)!
+  }
+
+  private toggleMetric(memory: boolean) {
+    if (this.open && this.memory === memory) {
+      this.setOpen(false)
+    } else {
+      this.memory = memory
+      this.setOpen(true)
+    }
+  }
+
+  private setOpen(next: boolean) {
+    this.open = next
+    const drawer = this.root.querySelector<HTMLElement>(".drawer")!
+    drawer.hidden = !next
+    if (!next) clearTimeout(this.timer)
+    this.syncMetricButtons()
+    if (next) this.renderDrawer()
+  }
+
+  private syncMetricButtons() {
+    const cpuActive = this.open && !this.memory
+    const memActive = this.open && this.memory
+    const cpuBtn = this.metricBtn("cpu")
+    const memBtn = this.metricBtn("memory")
+    cpuBtn.classList.toggle("active", cpuActive)
+    cpuBtn.setAttribute("aria-expanded", String(cpuActive))
+    memBtn.classList.toggle("active", memActive)
+    memBtn.setAttribute("aria-expanded", String(memActive))
+  }
+
+  set data(s: Snapshot) {
+    validate(s)
+    const time = s.sampled_at_ms
+    const ramPct = s.memory_used_bytes / s.memory_total_bytes * 100
+
+    this.root.querySelector(".host-name")!.textContent = s.host
+    const timeEl = this.root.querySelector("time")!
+    const date = new Date(time)
+    timeEl.dateTime = date.toISOString()
+    timeEl.textContent = date.toLocaleTimeString("zh-CN", {hour12: false})
+
+    const cpuBtn = this.metricBtn("cpu")
+    cpuBtn.querySelector(".metric-val")!.textContent = s.cpu_percent.toFixed(1) + "%"
+    cpuBtn.querySelector<HTMLElement>(".mini-fill")!.style.width = `${Math.min(100, Math.max(0, s.cpu_percent)).toFixed(1)}%`
+
+    const memBtn = this.metricBtn("memory")
+    const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(2)
+    memBtn.querySelector(".metric-val")!.textContent = ramPct.toFixed(1) + "%"
+    memBtn.querySelector<HTMLElement>(".mini-fill")!.style.width = `${Math.min(100, Math.max(0, ramPct)).toFixed(1)}%`
+    memBtn.querySelector(".metric-sub")!.textContent = `${gib(s.memory_used_bytes)} / ${gib(s.memory_total_bytes)} GiB`
+
+    if (this.hostName !== s.host) this.points = []
+    this.hostName = s.host
+    if (time <= (this.points.at(-1)?.time ?? 0)) return
+    this.points = this.points.filter(p => time - p.time <= 60000)
+    const profile = validProfile(s.profile) ? s.profile : undefined
+    if (profile) {
+      const schema = JSON.stringify([profile.cores, ...profile.services.map(r => [r.group, r.name])])
+      if (this.schema && schema !== this.schema) {
+        this.points = []
+        this.groups.clear()
+      }
+      this.schema = schema
+    }
+    this.points.push({time, cpu: s.cpu_percent, ram: ramPct, profile})
+    if (this.open) this.renderDrawer()
+  }
+
+  private renderTrend(frames: Frame[], legacy: boolean) {
     const footer = this.root.querySelector<HTMLElement>("footer")!
     const trend = this.root.querySelector<HTMLElement>(".trend")!
     if (!frames.length) {
@@ -579,10 +810,10 @@ class Analysis {
     }
   }
 
-  render() {
-    const frames = this.owner.points
+  private renderDrawer() {
+    const frames = this.points
     const latest = frames.at(-1)
-    const hasSchema = Boolean(this.owner.schema)
+    const hasSchema = Boolean(this.schema)
     const toolbar = this.root.querySelector<HTMLElement>(".toolbar")!
     const head = this.root.querySelector<HTMLElement>(".head")!
     const list = this.root.querySelector<HTMLElement>("#rows")!
@@ -660,7 +891,14 @@ class Analysis {
       "仅列已配置服务。"
   }
 
-  renderRows(services: Reading[], top: Reading[], members: Map<string, number[]>, grouped: boolean, max: number, count: number) {
+  private renderRows(
+    services: Reading[],
+    top: Reading[],
+    members: Map<string, number[]>,
+    grouped: boolean,
+    max: number,
+    count: number,
+  ) {
     const memory = this.memory
     const list = this.root.querySelector<HTMLElement>("#rows")!
     const format = (n: number | null, digits: number) => n === null ? "—"
@@ -695,7 +933,7 @@ class Analysis {
         toggle.setAttribute("aria-expanded", String(this.groups.size < 2))
         toggle.onclick = () => {
           toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"))
-          this.render()
+          this.renderDrawer()
         }
         this.groups.set(r.name, block)
       }
@@ -721,191 +959,4 @@ class Analysis {
   }
 }
 
-class Metric extends HTMLElement {
-  static dextopCard = {title:"处理器", width:3, minWidth:2, mobileWidth:1, mobileMinWidth:1}
-  config!: { title?: string }
-  instance!: string
-  points: Frame[] = []
-  analysis?: Analysis
-  schema = ""
-  hostName = ""
-  root = this.attachShadow({mode: "open"})
-  mounted = false
-
-  get memory() { return false }
-
-  connectedCallback() {
-    if (!this.mounted) {
-      this.mounted = true
-      this.root.innerHTML = `<style>${common}
-        dialog {
-          border: 1px solid var(--dx-border);
-          color: inherit;
-          background: var(--dx-surface-subtle);
-          padding: 0;
-          border-radius: 12px;
-          width: min(1024px, calc(100vw - 20px));
-          max-width: none;
-          max-height: 92dvh;
-          overscroll-behavior: contain;
-        }
-        dialog::backdrop { background: rgb(10 16 24 / .36) }
-        details { display: block; max-width: 100% }
-        summary {
-          display: inline-flex;
-          align-items: center;
-          gap: 8px;
-          min-height: max(54px, var(--dx-card-height, 0px));
-          width: 100%;
-          flex-wrap: wrap;
-          padding: 8px 14px;
-          border-radius: 8px;
-          border: 1px solid transparent;
-          background: transparent;
-          color: var(--dx-text, #141517);
-          cursor: pointer;
-          list-style: none;
-          user-select: none;
-          max-width: 100%;
-          -webkit-tap-highlight-color: transparent;
-        }
-        summary::-webkit-details-marker { display: none }
-        @media (hover: hover) {
-          summary:hover { background: var(--dx-hover, #f3f4f6) }
-        }
-        details[open] > summary {
-          background: var(--dx-accent-soft, rgba(37, 92, 153, 0.08));
-          border-color: var(--dx-border-strong, rgba(15, 23, 42, 0.14));
-        }
-        summary:focus-visible {
-          outline: 2px solid var(--dx-accent, #255c99);
-          outline-offset: 2px;
-        }
-        .label {
-          font-size: 12px;
-          font-weight: 400;
-          color: var(--dx-text-muted, #767c87);
-          min-width: 0;
-        }
-        .mini-bar {
-          flex: 1 0 24px;
-          height: 4px;
-          border-radius: 99px;
-          background: var(--dx-track, #eeeff1);
-          overflow: hidden;
-          flex-shrink: 0;
-        }
-        .mini-fill {
-          display: block;
-          height: 100%;
-          width: 0%;
-          border-radius: 99px;
-          background: var(--dx-bar-fill, #33679e);
-        }
-        strong {
-          font-family: var(--dx-font-mono, ui-monospace, monospace);
-          font-variant-numeric: tabular-nums;
-          font-size: 14px;
-          font-weight: 500;
-          line-height: 1.2;
-          color: var(--dx-text, #141517);
-          white-space: nowrap;
-        }
-        .capacity {
-          font-family: var(--dx-font-mono, ui-monospace, monospace);
-          font-variant-numeric: tabular-nums;
-          font-size: 12px;
-          color: var(--dx-text-muted, #767c87);
-          white-space: nowrap;
-        }
-        .chevron {
-          display: block;
-          width: 12px;
-          height: 12px;
-          color: var(--dx-text-muted, #767c87);
-          flex-shrink: 0;
-        }
-        details[open] > summary .chevron {
-          transform: rotate(180deg);
-          color: var(--dx-accent, #255c99);
-        }
-        @container (max-width: 330px) {
-          summary { padding: 8px 10px; gap: 4px 6px }
-          .capacity { font-size: 11px; white-space: normal; order: 5; width: 100% }
-          strong { font-size: 13px }
-        }
-        @container (max-width: 215px) {
-          summary { display: flex; justify-content: space-between; padding: 8px; min-height: max(62px, var(--dx-card-height, 0px)) }
-          .mini-bar { order: 6; flex-basis: 100%; align-self: end }
-          .label { font-size: 11px }
-          .capacity { font-size: 10px; letter-spacing: -.04em }
-        }
-      </style>
-      <details>
-        <summary>
-          <b class="label"></b>
-          <span class="mini-bar" aria-hidden="true"><span class="mini-fill"></span></span>
-          <strong>—</strong>
-          ${this.memory ? '<span class="capacity">— / — GiB</span>' : ""}
-          <svg class="chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5"/></svg>
-        </summary>
-      </details>`
-      const title = this.config.title || (this.memory ? "内存" : "CPU")
-      this.root.querySelector(".label")!.textContent = title
-      this.root.querySelector("summary")!.title = `${this.instance} · ${title} 最近 60 秒`
-      this.root.querySelector("details")!.ontoggle = () => this.renderHistory()
-    }
-  }
-
-  renderHistory() {
-    if (!this.root.querySelector("details")!.open) {
-      this.analysis?.dialog.close()
-      return
-    }
-    if (!this.analysis) {
-      this.analysis = new Analysis(this)
-      this.root.append(this.analysis.dialog)
-    }
-    const panel = this.analysis
-    if (!panel.dialog.open) {
-      panel.memory = this.memory
-      panel.dialog.showModal()
-    }
-    panel.render()
-  }
-
-  set data(s: Snapshot) {
-    validate(s)
-    const value = this.memory ? s.memory_used_bytes / s.memory_total_bytes * 100 : s.cpu_percent
-    const time = s.sampled_at_ms
-    if (this.hostName !== s.host) this.points = []
-    this.hostName = s.host
-    if (time <= (this.points.at(-1)?.time ?? 0)) return
-    this.points = this.points.filter(p => time - p.time <= 60000)
-    const profile = validProfile(s.profile) ? s.profile : undefined
-    if (profile) {
-      const schema = JSON.stringify([profile.cores, ...profile.services.map(r => [r.group, r.name])])
-      if (this.schema && schema !== this.schema) {
-        this.points = []
-        this.analysis?.groups.clear()
-      }
-      this.schema = schema
-    }
-    this.points.push({time, cpu: s.cpu_percent, ram: s.memory_used_bytes / s.memory_total_bytes * 100, profile})
-    this.root.querySelector("strong")!.textContent = value.toFixed(1) + "%"
-    this.root.querySelector<HTMLElement>(".mini-fill")!.style.width = `${Math.min(100, Math.max(0, value)).toFixed(1)}%`
-    if (this.memory) {
-      const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(2)
-      this.root.querySelector(".capacity")!.textContent =
-        `${gib(s.memory_used_bytes)} / ${gib(s.memory_total_bytes)} GiB`
-    }
-    if (this.analysis?.dialog.open) this.analysis.render()
-  }
-}
-
-customElements.define("system-overview", Overview)
-customElements.define("system-cpu", Metric)
-customElements.define("system-memory", class extends Metric {
-  static dextopCard = {...Metric.dextopCard, title:"内存", width:4}
-  get memory() { return true }
-})
+customElements.define("system-host", SystemHost)

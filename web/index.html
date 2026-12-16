@@ -32,19 +32,18 @@
     </div>
   </header>
   <div class="dx-tools" hidden>
-    <span role="status"></span>
-    <button class="dx-icon-btn" id="reset">恢复默认</button>
-    <button class="dx-icon-btn" id="cancel" title="Esc">取消</button>
-    <button class="dx-icon-btn" id="save">保存布局</button>
+    <div class="dx-tools-inner">
+      <span class="dx-tools-msg" role="status"></span>
+      <div class="dx-tools-actions">
+        <button type="button" class="dx-icon-btn" id="reset">恢复默认</button>
+        <button type="button" class="dx-icon-btn" id="cancel" title="Esc">取消</button>
+        <button type="button" class="dx-icon-btn primary" id="save">保存布局</button>
+      </div>
+    </div>
   </div>
-  <dialog aria-labelledby="adjust-title" id="adjust">
-    <strong id="adjust-title"></strong><p role="status"></p>
-    <div><button data-key="Left">左移</button><button data-key="Right">右移</button>
-      <button data-key="Up">上移</button><button data-key="Down">下移</button>
-      <button data-key="Left" data-size>减宽</button><button data-key="Right" data-size>加宽</button>
-      <button data-key="Up" data-size>减高</button><button data-key="Down" data-size>加高</button>
-      <button id="auto">自动高度</button><button id="done">完成</button></div>
-  </dialog>
-  <main></main>
+  <main class="dx-workspace">
+    <div class="dx-toolbars" hidden></div>
+    <div class="dx-grid" id="grid"></div>
+  </main>
 </body>
 </html>

@@ -1,7 +1,7 @@
 use crate::valid;
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{self, Dir, Mode, OFlags};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -28,12 +28,53 @@ pub struct Manifest {
     pub widgets: Vec<Definition>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Card,
+    Toolbar,
+}
+
+fn default_role() -> Role {
+    Role::Card
+}
+
+pub fn valid_span(span: u8) -> bool {
+    matches!(span, 4 | 6 | 8 | 12)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub id: String,
     pub element: String,
     pub query: String,
+    #[serde(default = "default_role")]
+    pub role: Role,
+    #[serde(default)]
+    pub default_span: Option<u8>,
+    #[serde(default)]
+    pub allowed_spans: Option<Vec<u8>>,
+}
+
+impl Definition {
+    pub fn resolved_default_span(&self) -> Option<u8> {
+        match self.role {
+            Role::Toolbar => self.default_span,
+            Role::Card => Some(self.default_span.unwrap_or(12)),
+        }
+    }
+
+    pub fn resolved_allowed_spans(&self) -> Option<Vec<u8>> {
+        match self.role {
+            Role::Toolbar => self.allowed_spans.clone(),
+            Role::Card => Some(
+                self.allowed_spans
+                    .clone()
+                    .unwrap_or_else(|| vec![4, 6, 8, 12]),
+            ),
+        }
+    }
 }
 
 pub struct Package {
@@ -196,6 +237,30 @@ impl Files {
         let mut ids = HashSet::new();
         let mut elements = HashSet::new();
         for def in &m.widgets {
+            let valid_layout = match def.role {
+                Role::Card => {
+                    let default_span = def.default_span.unwrap_or(12);
+                    let allowed = def.resolved_allowed_spans().unwrap();
+                    let mut spans = HashSet::new();
+                    valid_span(default_span)
+                        && !allowed.is_empty()
+                        && allowed.iter().all(|&s| valid_span(s) && spans.insert(s))
+                        && spans.contains(&default_span)
+                }
+                Role::Toolbar => {
+                    let default_ok = def.default_span.is_none_or(valid_span);
+                    let allowed_ok = match &def.allowed_spans {
+                        None => true,
+                        Some(allowed) => {
+                            let mut spans = HashSet::new();
+                            !allowed.is_empty()
+                                && allowed.iter().all(|&s| valid_span(s) && spans.insert(s))
+                                && def.default_span.is_none_or(|d| spans.contains(&d))
+                        }
+                    };
+                    default_ok && allowed_ok
+                }
+            };
             ensure!(
                 valid(&def.id)
                     && ids.insert(&def.id)
@@ -204,7 +269,8 @@ impl Files {
                     && valid(&def.element)
                     && def.element.starts_with(|c: char| c.is_ascii_lowercase())
                     && def.element == def.element.to_ascii_lowercase()
-                    && elements.insert(&def.element),
+                    && elements.insert(&def.element)
+                    && valid_layout,
                 "invalid or duplicate widget definition"
             );
         }

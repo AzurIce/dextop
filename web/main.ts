@@ -1,8 +1,8 @@
-import {createGrid} from "./editor.js"
+import {WidgetMeta, createGrid} from "./editor.js"
 
 type Theme = "light" | "dark"
 
-interface Widget {
+interface Widget extends WidgetMeta {
   id: string
   module: string
   element: string
@@ -126,7 +126,7 @@ async function start() {
     panel.dataset.dextopWidget = widget.id
     panel.config = widget.config
     panel.instance = widget.instance
-    grid.add(panel, widget.full_width)
+    grid.add(panel, widget)
     const key = widget.instance + "/" + widget.query
     if (!groups.has(key)) groups.set(key, {panels: [], interval: widget.refresh_ms})
     groups.get(key)!.panels.push(panel)

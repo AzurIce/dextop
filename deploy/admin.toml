@@ -20,76 +20,31 @@ bearer_token_env = "ANALYTICS_READ_TOKEN"
 refresh_ms = 30000
 
 [[widgets]]
-id = "summary"
+id = "analytics-filters"
+instance = "analytics"
+widget = "filters"
+
+[[widgets]]
+id = "system-host"
 instance = "local"
-widget = "overview"
+widget = "host"
 
 [[widgets]]
-id = "processor"
-instance = "local"
-widget = "cpu"
-
-[[widgets]]
-id = "memory"
-instance = "local"
-widget = "memory"
-
-[[widgets]]
-id = "statistics-controls"
-instance = "analytics"
-widget = "controls"
-
-[[widgets]]
-id = "statistics-requests"
-instance = "analytics"
-widget = "requests"
-
-[[widgets]]
-id = "statistics-pv"
-instance = "analytics"
-widget = "pv"
-
-[[widgets]]
-id = "statistics-uv"
-instance = "analytics"
-widget = "uv"
-
-[[widgets]]
-id = "statistics-duration"
-instance = "analytics"
-widget = "duration"
-
-[[widgets]]
-id = "statistics"
+id = "analytics-trend"
 instance = "analytics"
 widget = "trend"
 
 [[widgets]]
-id = "statistics-scope"
+id = "analytics-pages"
 instance = "analytics"
-widget = "scope"
+widget = "pages"
 
 [[widgets]]
-id = "statistics-paths"
+id = "analytics-referrers"
 instance = "analytics"
-widget = "paths"
+widget = "referrers"
 
 [[widgets]]
-id = "statistics-sources"
+id = "analytics-diagnostics"
 instance = "analytics"
-widget = "sources"
-
-[[widgets]]
-id = "statistics-http"
-instance = "analytics"
-widget = "http"
-
-[[widgets]]
-id = "statistics-hits"
-instance = "analytics"
-widget = "hits"
-
-[[widgets]]
-id = "statistics-notes"
-instance = "analytics"
-widget = "notes"
+widget = "diagnostics"

@@ -5,16 +5,9 @@ module = "widgets.js"
 x86_64-unknown-linux-gnu = "bin/dextop-system"
 
 [[widgets]]
-id = "overview"
-element = "system-overview"
+id = "host"
+element = "system-host"
 query = "snapshot"
-
-[[widgets]]
-id = "cpu"
-element = "system-cpu"
-query = "snapshot"
-
-[[widgets]]
-id = "memory"
-element = "system-memory"
-query = "snapshot"
+role = "card"
+default_span = 12
+allowed_spans = [6, 12]

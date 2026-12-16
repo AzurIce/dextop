@@ -9,17 +9,6 @@ transport = "process"
 config = {} # 仅传给本实例的后端，组件的公开配置另写在 widgets 中
 
 [[widgets]]
-id = "summary"
+id = "system-host"
 instance = "local"
-widget = "overview"
-
-[[widgets]]
-id = "processor"
-instance = "local"
-widget = "cpu"
-config = { title = "处理器" }
-
-[[widgets]]
-id = "memory"
-instance = "local"
-widget = "memory"
+widget = "host"

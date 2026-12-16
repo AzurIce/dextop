@@ -169,16 +169,25 @@ fn load_with_idle(config: Config, idle: Duration) -> Result<(Router, Arc<Registr
             .entry(w.instance.clone())
             .or_default()
             .insert(def.query.clone());
-        layout.push(json!({
-            "id":w.id,
-            "module":format!("/modules/{}.js",ext.id),
-            "element":def.element,
-            "instance":w.instance,
-            "query":def.query,
-            "config":w.config,
-            "refresh_ms":interval,
-            "full_width":binding.full_width
-        }));
+        let mut entry = serde_json::Map::from_iter([
+            ("id".into(), json!(w.id)),
+            ("extension".into(), json!(ext.id)),
+            ("module".into(), json!(format!("/modules/{}.js", ext.id))),
+            ("element".into(), json!(def.element)),
+            ("instance".into(), json!(w.instance)),
+            ("query".into(), json!(def.query)),
+            ("config".into(), json!(w.config)),
+            ("refresh_ms".into(), json!(interval)),
+            ("full_width".into(), json!(binding.full_width)),
+            ("role".into(), json!(def.role)),
+        ]);
+        if let Some(span) = def.resolved_default_span() {
+            entry.insert("default_span".into(), json!(span));
+        }
+        if let Some(spans) = def.resolved_allowed_spans() {
+            entry.insert("allowed_spans".into(), json!(spans));
+        }
+        layout.push(Value::Object(entry));
     }
     for (name, binding) in &config.instances {
         ensure!(valid(name), "invalid instance {name}");

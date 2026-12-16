@@ -40,11 +40,7 @@ urls.hidden = "{address}/unbound"
 [[widgets]]
 id = "one"
 instance = "office"
-widget = "cpu"
-[[widgets]]
-id = "two"
-instance = "office"
-widget = "memory"
+widget = "host"
 "#
     ))
     .unwrap();
@@ -124,7 +120,12 @@ async fn concurrent_queries_share_one_get_and_keep_routes_private() {
         .text()
         .await
         .unwrap();
-    assert!(layout.contains("system-cpu") && layout.contains("system-memory"));
+    assert!(
+        layout.contains("\"element\":\"system-host\"")
+            && layout.contains("\"role\":\"card\"")
+            && layout.contains("\"default_span\":12")
+            && layout.contains("\"allowed_spans\":[6,12]")
+    );
     assert!(
         !layout.contains("private") && !layout.contains("collector") && !layout.contains(&upstream)
     );
@@ -544,4 +545,120 @@ fn deployment_example_requires_explicit_access_and_grants() {
     assert!(
         toml::from_str::<Config>(&example.replace("bearer_token_env", "bearer_token")).is_err()
     );
+}
+
+#[tokio::test]
+async fn manifest_roles_and_spans_validate_and_expose_on_api_widgets() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("widgets.js"), "export {}").unwrap();
+    fs::write(
+        dir.path().join("extension.toml"),
+        r#"
+id = "demo"
+module = "widgets.js"
+
+[[widgets]]
+id = "filters"
+element = "demo-filters"
+query = "overview"
+role = "toolbar"
+
+[[widgets]]
+id = "legacy"
+element = "demo-legacy"
+query = "overview"
+
+[[widgets]]
+id = "pages"
+element = "demo-pages"
+query = "overview"
+role = "card"
+default_span = 6
+allowed_spans = [4, 6, 12]
+"#,
+    )
+    .unwrap();
+    let pkg = Package::read(dir.path()).unwrap();
+    let mut cfg: Config = toml::from_str(
+        r#"
+extensions = []
+[access]
+mode = "loopback"
+[instances.demo]
+extension = "demo"
+transport = "http"
+urls.overview = "http://127.0.0.1:1/overview"
+[[widgets]]
+id = "bar"
+instance = "demo"
+widget = "filters"
+[[widgets]]
+id = "old"
+instance = "demo"
+widget = "legacy"
+[[widgets]]
+id = "list"
+instance = "demo"
+widget = "pages"
+"#,
+    )
+    .unwrap();
+    cfg.extensions.push(dir.path().into());
+    cfg.trust.insert(
+        pkg.digest,
+        Grant {
+            frontend: true,
+            process: false,
+        },
+    );
+    let (app, _) = load(cfg).unwrap();
+    let url = serve(app).await;
+    let client = Client::builder().no_proxy().build().unwrap();
+    let widgets: Value = serde_json::from_str(
+        &client
+            .get(format!("{url}/api/widgets"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let items = widgets.as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    // Toolbar omits default_span & allowed_spans when not set
+    assert_eq!(items[0]["role"], "toolbar");
+    assert!(items[0].get("default_span").is_none());
+    assert!(items[0].get("allowed_spans").is_none());
+    // Legacy card gets defaults: role="card", default_span=12, allowed_spans=[4,6,8,12]
+    assert_eq!(items[1]["role"], "card");
+    assert_eq!(items[1]["default_span"], 12);
+    assert_eq!(items[1]["allowed_spans"], json!([4, 6, 8, 12]));
+    // Explicit card preserves declared span & allowed_spans
+    assert_eq!(items[2]["role"], "card");
+    assert_eq!(items[2]["default_span"], 6);
+    assert_eq!(items[2]["allowed_spans"], json!([4, 6, 12]));
+    assert_eq!(items[2]["extension"], "demo");
+
+    // Invalid manifest variations must all be rejected
+    for bad in [
+        r#"role = "banner""#,
+        r#"default_span = 5"#,
+        r#"allowed_spans = [3, 6]"#,
+        r#"allowed_spans = []"#,
+        r#"default_span = 8
+allowed_spans = [4, 6, 12]"#,
+        r#"allowed_spans = [6, 6, 12]"#,
+        r#"unknown_field = true"#,
+    ] {
+        fs::write(
+            dir.path().join("extension.toml"),
+            format!(
+                "id = \"demo\"\nmodule = \"widgets.js\"\n[[widgets]]\nid = \"bad\"\nelement = \"demo-bad\"\nquery = \"q\"\n{bad}\n"
+            ),
+        )
+        .unwrap();
+        assert!(Package::read(dir.path()).is_err(), "should reject: {bad}");
+    }
 }
