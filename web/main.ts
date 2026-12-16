@@ -1,5 +1,7 @@
 export {}
 
+type Theme = "light" | "dark"
+
 interface Widget {
   id: string
   module: string
@@ -17,9 +19,55 @@ interface Panel extends HTMLElement {
   instance: string
 }
 
-const indicator = document.querySelector("aside")!
+const THEME_KEY = "dextop-theme"
+const MOON_ICON = '<path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/>'
+const SUN_ICON = '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>'
+
+const indicator = document.querySelector<HTMLElement>("aside")!
+const indicatorText = indicator.querySelector<HTMLElement>(".dx-status-text") ?? indicator
+const themeToggle = document.querySelector<HTMLButtonElement>("#theme-toggle")
 const states = new Map<string, string | undefined>()
 let recoveryTimer: number | undefined
+
+function currentTheme(): Theme {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light"
+}
+
+function renderThemeButton(theme: Theme) {
+  if (!themeToggle) return
+  const dark = theme === "dark"
+  const icon = themeToggle.querySelector<SVGSVGElement>(".dx-theme-icon")
+  const label = themeToggle.querySelector<HTMLElement>(".dx-theme-label")
+  if (icon) icon.innerHTML = dark ? SUN_ICON : MOON_ICON
+  if (label) label.textContent = dark ? "浅色" : "深色"
+  themeToggle.setAttribute("aria-label", dark ? "切换为浅色主题" : "切换为深色主题")
+  themeToggle.setAttribute("aria-pressed", String(dark))
+}
+
+function setTheme(theme: Theme, persist = true) {
+  const root = document.documentElement
+  root.dataset.theme = theme
+  root.style.colorScheme = theme
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_KEY, theme)
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }
+  renderThemeButton(theme)
+  window.dispatchEvent(new CustomEvent("dextop:themechange", {detail: {theme}}))
+}
+
+renderThemeButton(currentTheme())
+themeToggle?.addEventListener("click", () => {
+  setTheme(currentTheme() === "dark" ? "light" : "dark")
+})
+window.addEventListener("storage", event => {
+  if (event.key !== THEME_KEY) return
+  const next: Theme = event.newValue === "dark" ? "dark" : "light"
+  if (next !== currentTheme()) setTheme(next, false)
+})
 
 function status(key: string, error = "") {
   const recovered = states.get(key) && !error
@@ -36,12 +84,14 @@ function status(key: string, error = "") {
 
 function renderStatus() {
   const failed = [...states].filter(([, message]) => message)
+  const connecting = !failed.length && (!states.size || [...states.values()].includes(undefined))
   indicator.classList.toggle("error", failed.length > 0)
+  indicator.dataset.state = failed.length ? "error" : connecting ? "connecting" : "ok"
   const message = failed.length
     ? failed.map(([name, message]) => `${name} · ${message}`).join(" / ")
-    : [...states.values()].includes(undefined) ? "正在连接"
+    : connecting ? "正在连接"
     : recoveryTimer ? "已恢复 · 自动更新中" : "自动更新中"
-  if (indicator.textContent !== message) indicator.textContent = message
+  if (indicatorText.textContent !== message) indicatorText.textContent = message
 }
 
 async function poll(key: string, panels: Panel[]) {
