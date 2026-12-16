@@ -35,6 +35,7 @@
     <div class="dx-tools-inner">
       <span class="dx-tools-msg" role="status"></span>
       <div class="dx-tools-actions">
+        <button type="button" class="dx-icon-btn" id="add-card">+ 添加卡片</button>
         <button type="button" class="dx-icon-btn" id="reset">恢复默认</button>
         <button type="button" class="dx-icon-btn" id="cancel" title="Esc">取消</button>
         <button type="button" class="dx-icon-btn primary" id="save">保存布局</button>
@@ -44,6 +45,31 @@
   <main class="dx-workspace">
     <div class="dx-toolbars" hidden></div>
     <div class="dx-grid" id="grid"></div>
+    <div class="dx-empty" id="empty-state" hidden></div>
   </main>
+
+  <div class="dx-modal-backdrop" id="catalog-modal" hidden>
+    <div class="dx-modal" role="dialog" aria-modal="true" aria-labelledby="catalog-modal-title">
+      <div class="dx-modal-head">
+        <h2 class="dx-modal-title" id="catalog-modal-title">添加卡片</h2>
+        <button type="button" class="dx-modal-close" data-close-modal aria-label="关闭">×</button>
+      </div>
+      <div class="dx-modal-body" id="catalog-modal-body"></div>
+    </div>
+  </div>
+
+  <div class="dx-modal-backdrop" id="config-modal" hidden>
+    <div class="dx-modal dx-modal-sm" role="dialog" aria-modal="true" aria-labelledby="config-modal-title">
+      <div class="dx-modal-head">
+        <h2 class="dx-modal-title" id="config-modal-title">配置卡片</h2>
+        <button type="button" class="dx-modal-close" data-close-modal aria-label="关闭">×</button>
+      </div>
+      <div class="dx-modal-body" id="config-modal-body"></div>
+      <div class="dx-modal-foot">
+        <button type="button" class="dx-icon-btn" id="config-reset">恢复默认</button>
+        <button type="button" class="dx-icon-btn primary" id="config-done">确定</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

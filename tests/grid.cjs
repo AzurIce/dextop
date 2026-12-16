@@ -142,22 +142,44 @@ async function run(browser) {
   await page.route("**/*", async route => {
     const u = route.request().url()
     if (!u.startsWith(url)) return route.abort()
-    if (u.endsWith("api/widgets")) {
+    if (u.endsWith("api/catalog")) {
       const original = await (await route.fetch()).json()
       const extra = fixtures.map(f => ({
-        id: f.id,
-        element: f.element,
         instance: "analytics",
         extension: "analytics",
+        widget: f.id,
+        element: f.element,
         module: "/fixture.js",
         query: "overview",
-        config: {secret_note: "never-persist"},
         refresh_ms: 120000,
         full_width: false,
+        title: f.title || "筛选栏",
+        description: f.role === "toolbar" ? "切换站点与时间范围" : `${f.title} 卡片`,
         role: f.role,
         ...(f.role === "card" ? {default_span: f.default_span, allowed_spans: f.allowed_spans} : {}),
+        config_schema: [],
       }))
-      return route.fulfill({json: [extra[0], ...original, ...extra.slice(1)]})
+      return route.fulfill({json: {items: [extra[0], ...original.items, ...extra.slice(1)]}})
+    }
+    if (u.endsWith("api/layout") && route.request().method() === "GET") {
+      const seedDevice = {
+        toolbars: [{id: "filters", instance: "analytics", widget: "filters", config: {}}],
+        cards: [
+          {id: "system-host", instance: "local", widget: "host", span: 12, title: "", config: {}},
+          {id: "trend", instance: "analytics", widget: "trend", span: 12, title: "", config: {}},
+          {id: "pages", instance: "analytics", widget: "pages", span: 6, title: "", config: {}},
+          {id: "referrers", instance: "analytics", widget: "referrers", span: 6, title: "", config: {}},
+          {id: "diagnostics", instance: "analytics", widget: "diagnostics", span: 12, title: "", config: {}},
+        ],
+      }
+      return route.fulfill({
+        json: {
+          version: 3,
+          persistence: "browser",
+          desktop: seedDevice,
+          mobile: seedDevice,
+        },
+      })
     }
     if (u.endsWith("fixture.js")) {
       return route.fulfill({contentType: "text/javascript", body: "(" + defineFixtures.toString() + ")()"})
@@ -319,8 +341,8 @@ async function run(browser) {
   assert.equal(await selector.textContent(), "访客")
   assert.equal(calls, 1)
 
-  // Verify v2 storage has no secrets / host names / snapshot data
-  const storedRaw = await page.evaluate(() => localStorage.getItem("dextop-layout-v2"))
+  // Verify v3 storage has no secrets / host names / snapshot data
+  const storedRaw = await page.evaluate(() => localStorage.getItem("dextop-layout-v3"))
   assert(storedRaw && !/never-persist|icexiv-origin|snapshot/.test(storedRaw))
 
   // Reload and confirm desktop layout restored
@@ -377,8 +399,18 @@ async function run(browser) {
   assert.deepEqual(await getState(), phoneLayout)
   await check("grid-mobile-390")
 
+  // Toolbar remove in edit mode + re-add via + 添加卡片 modal
+  await viewport(1366)
+  await edit.click()
+  await page.locator(".dx-toolbar-item .dx-remove-btn").click()
+  assert.equal(await page.locator(".dx-toolbars #filters").count(), 0)
+  await page.locator("#add-card").click()
+  await page.locator('#catalog-modal [data-catalog-key="analytics/filters"] button').click()
+  assert.equal(await page.locator(".dx-toolbars fixture-filters").count(), 1)
+  await page.locator("#cancel").click()
+
   // Storage failure handling
-  await page.evaluate(() => localStorage.setItem("dextop-layout-v2", "{bad"))
+  await page.evaluate(() => localStorage.setItem("dextop-layout-v3", "{bad"))
   await page.reload()
   await edit.click()
   await page.evaluate(() => { Storage.prototype.setItem = () => { throw Error("quota") } })

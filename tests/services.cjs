@@ -38,11 +38,23 @@ async function run(browser) {
   await page.route("**/*", async route => {
     const u = route.request().url()
     if (!u.startsWith(url)) return route.abort()
-    if (u.endsWith("api/widgets")) {
-      const widgets = await (await route.fetch()).json()
-      const second = widgets.map(w => ({...w, instance: "second", id: w.id + "2"}))
-      const panels = layoutMode === "double" ? widgets.concat(second) : widgets
-      return route.fulfill({json: panels.map(w => ({...w, refresh_ms: 120000}))})
+    if (u.endsWith("api/catalog")) {
+      const cat = await (await route.fetch()).json()
+      const items = cat.items.map(item => ({...item, refresh_ms: 120000}))
+      if (layoutMode === "double") {
+        items.push({...items[0], instance: "second"})
+      }
+      return route.fulfill({json: {items}})
+    }
+    if (u.endsWith("api/layout") && route.request().method() === "GET") {
+      const cards = [
+        {id: "system-host", instance: "local", widget: "host", span: 12, title: "", config: {}},
+      ]
+      if (layoutMode === "double") {
+        cards.push({id: "system-host2", instance: "second", widget: "host", span: 12, title: "", config: {}})
+      }
+      const view = {toolbars: [], cards}
+      return route.fulfill({json: {version: 3, persistence: "browser", desktop: view, mobile: view}})
     }
     if (u.includes("api/data/")) {
       const s = sample(0)
@@ -312,6 +324,7 @@ async function run(browser) {
   // 9. Double-instance and legacy (no profile) layouts.
   await page.setViewportSize({width: 1366, height: 768})
   for (layoutMode of ["double", "legacy"]) {
+    await page.evaluate(() => localStorage.removeItem("dextop-layout-v3"))
     await goto()
     await cpuBtn.click()
     if (layoutMode === "legacy") {

@@ -1,5 +1,6 @@
 # 复制到可信配置目录。核对实际包名和 inspect 输出后再填入身份与摘要授权。
 extensions = ["dist/system.dext", "dist/analytics.dext"]
+layout_file = "/var/lib/dextop/layout.json"
 
 [access]
 mode = "trusted_proxy"

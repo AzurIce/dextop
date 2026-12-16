@@ -662,3 +662,371 @@ allowed_spans = [4, 6, 12]"#,
         assert!(Package::read(dir.path()).is_err(), "should reject: {bad}");
     }
 }
+
+#[tokio::test]
+async fn catalog_and_layout_server_persistence_validate_and_persist_atomically() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    async fn read_json(resp: reqwest::Response) -> Value {
+        serde_json::from_str(&resp.text().await.unwrap()).unwrap()
+    }
+
+    let ext_dir = tempfile::tempdir().unwrap();
+    fs::write(ext_dir.path().join("widgets.js"), "export {}").unwrap();
+    fs::write(
+        ext_dir.path().join("extension.toml"),
+        r#"
+id = "demo"
+module = "widgets.js"
+
+[[widgets]]
+id = "filters"
+title = "筛选栏"
+description = "切换站点与时间范围"
+element = "demo-filters"
+query = "overview"
+role = "toolbar"
+
+[[widgets]]
+id = "pages"
+title = "热门页面"
+description = "按访问量排序的热门路径"
+element = "demo-pages"
+query = "overview"
+role = "card"
+default_span = 6
+allowed_spans = [4, 6, 12]
+
+[[widgets.config]]
+key = "site"
+label = "站点"
+kind = "select"
+default = "all"
+options = [
+  { value = "all", label = "全部站点" },
+  { value = "main", label = "主站" },
+]
+
+[[widgets.config]]
+key = "show_bots"
+label = "包含爬虫"
+kind = "toggle"
+default = "false"
+
+[[widgets.config]]
+key = "note"
+label = "备注"
+kind = "text"
+default = ""
+
+[[widgets]]
+id = "notitle"
+element = "demo-notitle"
+query = "overview"
+"#,
+    )
+    .unwrap();
+    let pkg = Package::read(ext_dir.path()).unwrap();
+
+    // Test browser fallback mode (no layout_file) and omitted [[widgets]] auto-seed
+    let make_cfg = |layout_file: Option<PathBuf>| {
+        let mut cfg: Config = toml::from_str(
+            r#"
+extensions = []
+[access]
+mode = "loopback"
+[instances.analytics]
+extension = "demo"
+transport = "http"
+urls.overview = "http://127.0.0.1:1/overview"
+refresh_ms = 30000
+"#,
+        )
+        .unwrap();
+        cfg.layout_file = layout_file;
+        cfg.extensions.push(ext_dir.path().into());
+        cfg.trust.insert(
+            pkg.digest.clone(),
+            Grant {
+                frontend: true,
+                process: false,
+            },
+        );
+        cfg
+    };
+
+    let client = Client::builder().no_proxy().build().unwrap();
+
+    // 1. Browser mode without layout_file
+    let (app_browser, _) = load(make_cfg(None)).unwrap();
+    let url_browser = serve(app_browser).await;
+    let cat = read_json(
+        client
+            .get(format!("{url_browser}/api/catalog"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let items = cat["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["instance"], "analytics");
+    assert_eq!(items[0]["extension"], "demo");
+    assert_eq!(items[0]["widget"], "filters");
+    assert_eq!(items[0]["title"], "筛选栏");
+    assert_eq!(items[0]["description"], "切换站点与时间范围");
+    assert_eq!(items[0]["role"], "toolbar");
+    assert_eq!(items[1]["widget"], "pages");
+    assert_eq!(items[1]["default_span"], 6);
+    assert_eq!(items[1]["allowed_spans"], json!([4, 6, 12]));
+    assert_eq!(items[1]["config_schema"].as_array().unwrap().len(), 3);
+    // Omitted title falls back to widget id
+    assert_eq!(items[2]["widget"], "notitle");
+    assert_eq!(items[2]["title"], "notitle");
+
+    let initial_browser = read_json(
+        client
+            .get(format!("{url_browser}/api/layout"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(initial_browser["version"], 3);
+    assert_eq!(initial_browser["persistence"], "browser");
+    assert_eq!(
+        initial_browser["desktop"]["toolbars"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        initial_browser["desktop"]["cards"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    // PUT/DELETE rejected with 405 when layout_file is not configured
+    assert_eq!(
+        client
+            .put(format!("{url_browser}/api/layout"))
+            .body(initial_browser.to_string())
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    assert_eq!(
+        client
+            .delete(format!("{url_browser}/api/layout"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+
+    // 2. Server mode with layout_file in a 0750 directory
+    let state_dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(state_dir.path(), fs::Permissions::from_mode(0o750)).unwrap();
+    let layout_path = state_dir.path().join("layout.json");
+
+    let (app_server, _) = load(make_cfg(Some(layout_path.clone()))).unwrap();
+    let url = serve(app_server).await;
+
+    let seed = read_json(
+        client
+            .get(format!("{url}/api/layout"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(seed["version"], 3);
+    assert_eq!(seed["persistence"], "server");
+    assert!(!layout_path.exists());
+
+    // Valid multi-instance PUT (two copies of pages with different configs + bool toggle normalization)
+    let custom = json!({
+        "version": 3,
+        "desktop": {
+            "toolbars": [
+                { "id": "tb-1", "instance": "analytics", "widget": "filters", "config": {} }
+            ],
+            "cards": [
+                {
+                    "id": "card-a",
+                    "instance": "analytics",
+                    "widget": "pages",
+                    "span": 4,
+                    "title": "主站热门",
+                    "config": { "site": "main", "show_bots": true, "note": "ok" }
+                },
+                {
+                    "id": "card-b",
+                    "instance": "analytics",
+                    "widget": "pages",
+                    "span": 12,
+                    "title": "",
+                    "config": { "site": "all", "show_bots": "false" }
+                }
+            ]
+        },
+        "mobile": {
+            "toolbars": [],
+            "cards": [
+                {
+                    "id": "card-m1",
+                    "instance": "analytics",
+                    "widget": "pages",
+                    "span": 6,
+                    "title": "手机视图",
+                    "config": { "site": "all" }
+                }
+            ]
+        }
+    });
+    let put_resp = client
+        .put(format!("{url}/api/layout"))
+        .body(custom.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let saved = read_json(put_resp).await;
+    assert_eq!(saved["persistence"], "server");
+    assert_eq!(saved["desktop"]["cards"][0]["config"]["show_bots"], "true");
+    assert_eq!(saved["desktop"]["cards"][1]["config"]["show_bots"], "false");
+
+    // Verify file mode is 0640 and parent directory mode 0750 was untouched
+    assert_eq!(fs::metadata(&layout_path).unwrap().mode() & 0o777, 0o640);
+    assert_eq!(
+        fs::metadata(state_dir.path()).unwrap().mode() & 0o777,
+        0o750
+    );
+
+    // Reload via fresh load() to prove persistence across restarts
+    let (app_restarted, _) = load(make_cfg(Some(layout_path.clone()))).unwrap();
+    let url_restarted = serve(app_restarted).await;
+    let reloaded = read_json(
+        client
+            .get(format!("{url_restarted}/api/layout"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(reloaded, saved);
+
+    // Reject invalid payloads strictly
+    let invalid_cases = [
+        // wrong version
+        json!({"version": 2, "desktop": {"toolbars": [], "cards": []}, "mobile": {"toolbars": [], "cards": []}}),
+        // unknown widget
+        json!({"version": 3, "desktop": {"toolbars": [], "cards": [{"id": "c1", "instance": "analytics", "widget": "ghost", "span": 6}]}, "mobile": {"toolbars": [], "cards": []}}),
+        // disallowed span (8 not in [4, 6, 12])
+        json!({"version": 3, "desktop": {"toolbars": [], "cards": [{"id": "c1", "instance": "analytics", "widget": "pages", "span": 8}]}, "mobile": {"toolbars": [], "cards": []}}),
+        // wrong role (toolbar in cards)
+        json!({"version": 3, "desktop": {"toolbars": [], "cards": [{"id": "c1", "instance": "analytics", "widget": "filters", "span": 12}]}, "mobile": {"toolbars": [], "cards": []}}),
+        // unknown config key
+        json!({"version": 3, "desktop": {"toolbars": [], "cards": [{"id": "c1", "instance": "analytics", "widget": "pages", "span": 6, "config": {"evil": "1"}}]}, "mobile": {"toolbars": [], "cards": []}}),
+        // invalid select option
+        json!({"version": 3, "desktop": {"toolbars": [], "cards": [{"id": "c1", "instance": "analytics", "widget": "pages", "span": 6, "config": {"site": "other"}}]}, "mobile": {"toolbars": [], "cards": []}}),
+        // invalid toggle value
+        json!({"version": 3, "desktop": {"toolbars": [], "cards": [{"id": "c1", "instance": "analytics", "widget": "pages", "span": 6, "config": {"show_bots": "maybe"}}]}, "mobile": {"toolbars": [], "cards": []}}),
+        // overlong text config (> 256 bytes)
+        json!({"version": 3, "desktop": {"toolbars": [], "cards": [{"id": "c1", "instance": "analytics", "widget": "pages", "span": 6, "config": {"note": "x".repeat(300)}}]}, "mobile": {"toolbars": [], "cards": []}}),
+        // duplicate id within device view
+        json!({"version": 3, "desktop": {"toolbars": [], "cards": [{"id": "dup", "instance": "analytics", "widget": "pages", "span": 6}, {"id": "dup", "instance": "analytics", "widget": "pages", "span": 6}]}, "mobile": {"toolbars": [], "cards": []}}),
+    ];
+    for payload in invalid_cases {
+        let resp = client
+            .put(format!("{url}/api/layout"))
+            .body(payload.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "should reject {payload}"
+        );
+    }
+
+    // Reject oversized body (> 256 KiB) with 413
+    let huge = vec![b' '; 256 * 1024 + 10];
+    let resp_huge = client
+        .put(format!("{url}/api/layout"))
+        .body(huge)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_huge.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // DELETE removes layout.json and returns seed default
+    let del_resp = client
+        .delete(format!("{url}/api/layout"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+    let after_delete = read_json(del_resp).await;
+    assert_eq!(after_delete, seed);
+    assert!(!layout_path.exists());
+
+    // Reject invalid config schema declarations in extension.toml
+    for bad_cfg in [
+        r#"[[widgets.config]]
+key = "a"
+label = "A"
+kind = "number"
+default = "1"
+"#,
+        r#"[[widgets.config]]
+key = "a"
+label = "A"
+kind = "toggle"
+default = "yes"
+"#,
+        r#"[[widgets.config]]
+key = "a"
+label = "A"
+kind = "select"
+default = "missing"
+options = [{ value = "x", label = "X" }]
+"#,
+        r#"[[widgets.config]]
+key = "a"
+label = "A"
+kind = "text"
+default = ""
+options = [{ value = "x", label = "X" }]
+"#,
+        r#"[[widgets.config]]
+key = "dup"
+label = "A"
+kind = "text"
+default = ""
+[[widgets.config]]
+key = "dup"
+label = "B"
+kind = "text"
+default = ""
+"#,
+    ] {
+        fs::write(
+            ext_dir.path().join("extension.toml"),
+            format!(
+                "id = \"demo\"\nmodule = \"widgets.js\"\n[[widgets]]\nid = \"w\"\nelement = \"demo-w\"\nquery = \"q\"\n{bad_cfg}"
+            ),
+        )
+        .unwrap();
+        assert!(
+            Package::read(ext_dir.path()).is_err(),
+            "should reject config schema: {bad_cfg}"
+        );
+    }
+}

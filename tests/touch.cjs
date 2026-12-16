@@ -64,7 +64,7 @@ async function gestures(page, url) {
   }
 
   // Dragging onto #save must NOT trigger save
-  const saved = () => page.evaluate(() => localStorage.getItem("dextop-layout-v2"))
+  const saved = () => page.evaluate(() => localStorage.getItem("dextop-layout-v3"))
   const initial = await saved()
   const save = await center("#save"), reset = await center("#reset")
   const a = await firstCard.boundingBox()
@@ -129,10 +129,20 @@ async function run() {
     await page.route("**/*", async route => {
       const u = route.request().url()
       if (!u.startsWith("http://127.0.0.1:8080/")) return route.abort()
-      if (u.endsWith("api/widgets")) {
-        const widgets = await (await route.fetch()).json()
-        const second = {...widgets[0], id: "system-host-2", instance: "second"}
-        return route.fulfill({json: [widgets[0], second]})
+      if (u.endsWith("api/catalog")) {
+        const cat = await (await route.fetch()).json()
+        const second = {...cat.items[0], instance: "second"}
+        return route.fulfill({json: {items: [cat.items[0], second]}})
+      }
+      if (u.endsWith("api/layout") && route.request().method() === "GET") {
+        const view = {
+          toolbars: [],
+          cards: [
+            {id: "system-host", instance: "local", widget: "host", span: 12, title: "", config: {}},
+            {id: "system-host-2", instance: "second", widget: "host", span: 12, title: "", config: {}},
+          ],
+        }
+        return route.fulfill({json: {version: 3, persistence: "browser", desktop: view, mobile: view}})
       }
       if (u.includes("api/data/")) {
         return route.fulfill({

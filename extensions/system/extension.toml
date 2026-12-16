@@ -6,8 +6,27 @@ x86_64-unknown-linux-gnu = "bin/dextop-system"
 
 [[widgets]]
 id = "host"
+title = "系统资源"
+description = "主机实时 CPU、内存与各服务用量排行"
 element = "system-host"
 query = "snapshot"
 role = "card"
 default_span = 12
 allowed_spans = [6, 12]
+
+[[widgets.config]]
+key = "default_panel"
+label = "默认展开面板"
+kind = "select"
+default = "collapsed"
+options = [
+  { value = "collapsed", label = "默认收起" },
+  { value = "cpu", label = "默认展开 CPU" },
+  { value = "memory", label = "默认展开内存" },
+]
+
+[[widgets.config]]
+key = "grouped"
+label = "默认按用途分组"
+kind = "toggle"
+default = "true"

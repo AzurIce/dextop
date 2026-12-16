@@ -154,6 +154,15 @@ impl Access {
         {
             return false;
         }
+        // State-changing requests (e.g. PUT/DELETE /api/layout) always require
+        // explicit X-Dextop: 1 and strict same-origin headers.
+        if !matches!(
+            *request.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        ) {
+            return matches!(site, Ok(None | Some("same-origin")))
+                && single("x-dextop") == Ok(Some("1"));
+        }
         // Only same-origin fetches can trigger providers. Non-browser clients
         // can opt in explicitly. Cross-origin preflights never receive CORS.
         !request.uri().path().starts_with("/api/data/")

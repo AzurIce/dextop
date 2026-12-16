@@ -146,6 +146,18 @@ const hostStyle = `
     line-height: 1.3;
     color: var(--dx-text, #141517);
   }
+  .card-badge {
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.2;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--dx-accent-soft, rgba(37, 92, 153, 0.08));
+    color: var(--dx-accent, #255c99);
+  }
+  .card-badge:empty {
+    display: none;
+  }
   .host-meta {
     font-family: var(--dx-font-mono, ui-monospace, monospace);
     font-variant-numeric: tabular-nums;
@@ -618,9 +630,15 @@ const hostStyle = `
   }
 `
 
+interface HostConfig {
+  title?: string
+  default_panel?: string
+  grouped?: string | boolean
+}
+
 class SystemHost extends HTMLElement {
   static dextopCard = {title: "系统资源"}
-  config!: { title?: string }
+  config: HostConfig = {}
   instance!: string
   root = this.attachShadow({mode: "open"})
   mounted = false
@@ -632,6 +650,8 @@ class SystemHost extends HTMLElement {
   period: Period = "live"
   groups = new Map<string, HTMLElement>()
   timer?: number
+  appliedDefaultPanel?: string
+  appliedGrouped?: boolean
 
   connectedCallback() {
     if (this.mounted) return
@@ -641,6 +661,7 @@ class SystemHost extends HTMLElement {
         <div class="host-id">
           <span class="dot" aria-hidden="true"></span>
           <strong class="host-name">—</strong>
+          <span class="card-badge"></span>
           <span class="host-meta"><span class="instance"></span> · <time>—</time></span>
         </div>
         <div class="host-metrics">
@@ -704,6 +725,45 @@ class SystemHost extends HTMLElement {
         activeBtn.focus({preventScroll: true})
       }
     })
+
+    this.addEventListener("dextop:config", event => {
+      const detail = (event as CustomEvent<{config?: HostConfig}>).detail
+      if (detail?.config && typeof detail.config === "object") {
+        this.config = detail.config
+      }
+      this.applyConfig(this.config, false)
+    })
+
+    this.applyConfig(this.config, true)
+  }
+
+  private applyConfig(cfg: HostConfig | undefined, initial: boolean) {
+    const badge = this.root.querySelector<HTMLElement>(".card-badge")
+    if (badge) {
+      badge.textContent = (this.dataset.cardTitle ?? "").trim()
+    }
+    const rawPanel = cfg?.default_panel
+    const nextPanel = rawPanel === "cpu" || rawPanel === "memory" ? rawPanel : "collapsed"
+    const nextGrouped = cfg?.grouped !== "false" && cfg?.grouped !== false
+
+    const checkbox = this.root.querySelector<HTMLInputElement>("input")
+    if (initial || nextGrouped !== this.appliedGrouped) {
+      this.appliedGrouped = nextGrouped
+      if (checkbox) checkbox.checked = nextGrouped
+      if (this.open) this.renderDrawer()
+    }
+    if (initial || nextPanel !== this.appliedDefaultPanel) {
+      this.appliedDefaultPanel = nextPanel
+      if (nextPanel === "cpu") {
+        this.memory = false
+        this.setOpen(true)
+      } else if (nextPanel === "memory") {
+        this.memory = true
+        this.setOpen(true)
+      } else {
+        this.setOpen(false)
+      }
+    }
   }
 
   disconnectedCallback() {

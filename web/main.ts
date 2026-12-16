@@ -1,23 +1,15 @@
-import {WidgetMeta, createGrid} from "./editor.js"
+import {Panel, Poller, createComposer} from "./editor.js"
+import {
+  CatalogItem,
+  LayoutDocV3,
+  PersistenceMode,
+  STORAGE_KEY,
+  catalogKey,
+  normalizeLayoutDoc,
+  readBrowserLayout,
+} from "./layout.js"
 
 type Theme = "light" | "dark"
-
-interface Widget extends WidgetMeta {
-  id: string
-  module: string
-  element: string
-  instance: string
-  query: string
-  refresh_ms: number
-  full_width: boolean
-  config: Record<string, unknown>
-}
-
-interface Panel extends HTMLElement {
-  data: unknown
-  config: Widget["config"]
-  instance: string
-}
 
 const THEME_KEY = "dextop-theme"
 const MOON_ICON = '<path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/>'
@@ -84,70 +76,168 @@ function status(key: string, error = "") {
 
 function renderStatus() {
   const failed = [...states].filter(([, message]) => message)
-  const connecting = !failed.length && (!states.size || [...states.values()].includes(undefined))
+  const connecting = !failed.length && states.size > 0 && [...states.values()].includes(undefined)
   indicator.classList.toggle("error", failed.length > 0)
   indicator.dataset.state = failed.length ? "error" : connecting ? "connecting" : "ok"
   const message = failed.length
     ? failed.map(([name, message]) => `${name} · ${message}`).join(" / ")
+    : !states.size ? "待添加组件"
     : connecting ? "正在连接"
     : recoveryTimer ? "已恢复 · 自动更新中" : "自动更新中"
   if (indicatorText.textContent !== message) indicatorText.textContent = message
 }
 
-async function poll(key: string, panels: Panel[]) {
-  try {
-    const response = await fetch("/api/data/" + key, {headers: {"X-Dextop": "1"}, signal: AbortSignal.timeout(4500)})
-    const data = await response.json()
-    if (!response.ok) {
-      status(key, "已断线 · " + (data.error || "请求失败"))
-      return
+interface Stream {
+  key: string
+  interval: number
+  panels: Set<Panel>
+  running: boolean
+  timer?: number
+  lastData?: unknown
+  hasLastData: boolean
+  refresh: () => void
+}
+
+function createPoller(): Poller {
+  const streams = new Map<string, Stream>()
+
+  async function poll(stream: Stream) {
+    try {
+      const response = await fetch("/api/data/" + stream.key, {
+        headers: {"X-Dextop": "1"},
+        signal: AbortSignal.timeout(4500),
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        status(stream.key, "已断线 · " + (data.error || "请求失败"))
+        return
+      }
+      stream.lastData = data
+      stream.hasLastData = true
+      let message = ""
+      for (const panel of stream.panels) {
+        try {
+          panel.data = data
+        } catch (error) {
+          message = error instanceof Error ? error.message || "组件异常" : "组件异常"
+        }
+      }
+      status(stream.key, message)
+    } catch {
+      status(stream.key, "已断线 · 正在重试")
     }
-    let message = ""
-    for (const panel of panels) {
-      try { panel.data = data }
-      catch (error) { message = error instanceof Error ? error.message || "组件异常" : "组件异常" }
-    }
-    status(key, message)
-  } catch {
-    status(key, "已断线 · 正在重试")
+  }
+
+  return {
+    register(instance: string, query: string, refreshMs: number, panel: Panel) {
+      const key = `${instance}/${query}`
+      let stream = streams.get(key)
+      if (!stream) {
+        const created: Stream = {
+          key,
+          interval: refreshMs,
+          panels: new Set([panel]),
+          running: false,
+          hasLastData: false,
+          refresh() {
+            window.clearTimeout(created.timer)
+            if (document.hidden || created.running || !created.panels.size) return
+            created.running = true
+            void poll(created).finally(() => {
+              created.running = false
+              if (!document.hidden && created.panels.size) {
+                created.timer = window.setTimeout(created.refresh, created.interval)
+              }
+            })
+          },
+        }
+        streams.set(key, created)
+        states.set(key, undefined)
+        renderStatus()
+        document.addEventListener("visibilitychange", created.refresh)
+        created.refresh()
+        return
+      }
+      stream.panels.add(panel)
+      if (stream.hasLastData) {
+        try {
+          panel.data = stream.lastData
+        } catch {
+          // Ignore stale cached replay; next scheduled poll will refresh it.
+        }
+      }
+    },
+
+    unregister(instance: string, query: string, panel: Panel) {
+      const key = `${instance}/${query}`
+      const stream = streams.get(key)
+      if (!stream) return
+      stream.panels.delete(panel)
+      if (stream.panels.size === 0) {
+        window.clearTimeout(stream.timer)
+        document.removeEventListener("visibilitychange", stream.refresh)
+        streams.delete(key)
+        states.delete(key)
+        renderStatus()
+      }
+    },
   }
 }
 
+const moduleCache = new Map<string, Promise<void>>()
+function loadModule(modulePath: string): Promise<void> {
+  let promise = moduleCache.get(modulePath)
+  if (!promise) {
+    promise = import(modulePath).then(() => undefined)
+    moduleCache.set(modulePath, promise)
+  }
+  return promise
+}
+
 async function start() {
-  const widgets: Widget[] = await (await fetch("/api/widgets")).json()
-  const groups = new Map<string, {panels: Panel[], interval: number}>()
-  const grid = createGrid()
-  for (const widget of widgets) {
-    await import(widget.module)
-    if (!customElements.get(widget.element)) throw Error("组件未注册")
-    const panel = document.createElement(widget.element) as Panel
-    panel.id = widget.id
-    panel.dataset.dextopInstance = widget.instance
-    panel.dataset.dextopWidget = widget.id
-    panel.config = widget.config
-    panel.instance = widget.instance
-    grid.add(panel, widget)
-    const key = widget.instance + "/" + widget.query
-    if (!groups.has(key)) groups.set(key, {panels: [], interval: widget.refresh_ms})
-    groups.get(key)!.panels.push(panel)
+  const [catResp, layoutResp] = await Promise.all([
+    fetch("/api/catalog"),
+    fetch("/api/layout"),
+  ])
+  if (!catResp.ok || !layoutResp.ok) throw Error("初始化接口加载失败")
+  const catData = await catResp.json() as {items: CatalogItem[]}
+  const serverLayout = await layoutResp.json() as LayoutDocV3
+
+  const catalog = Array.isArray(catData?.items) ? catData.items : []
+  if (!catalog.length) throw Error("未配置组件")
+  const catalogMap = new Map(catalog.map(item => [catalogKey(item.instance, item.widget), item]))
+
+  const persistence: PersistenceMode = serverLayout.persistence === "server" ? "server" : "browser"
+  const emptyDoc: LayoutDocV3 = {
+    version: 3,
+    persistence,
+    desktop: {toolbars: [], cards: []},
+    mobile: {toolbars: [], cards: []},
   }
-  if (!groups.size) throw Error("未配置组件")
-  grid.start()
-  for (const [key, {panels, interval}] of groups) {
-    states.set(key, undefined)
-    let running = false
-    let timer: number | undefined
-    async function refresh() {
-      window.clearTimeout(timer)
-      if (document.hidden || running) return
-      running = true
-      await poll(key, panels)
-      running = false
-      if (!document.hidden) timer = window.setTimeout(refresh, interval)
+  const seedLayout = normalizeLayoutDoc(serverLayout, catalogMap, emptyDoc)
+
+  let initialLayout = seedLayout
+  if (persistence === "browser") {
+    let storedRaw: string | null = null
+    try {
+      storedRaw = localStorage.getItem(STORAGE_KEY)
+    } catch {
+      storedRaw = null
     }
-    document.addEventListener("visibilitychange", refresh)
-    void refresh()
+    initialLayout = readBrowserLayout(storedRaw, catalogMap, seedLayout)
   }
+
+  const poller = createPoller()
+  const composer = createComposer({
+    catalog,
+    catalogMap,
+    initialLayout,
+    seedLayout,
+    persistence,
+    loadModule,
+    poller,
+  })
+  await composer.start()
 }
 
 start().catch(() => status("看板", "配置或模块加载失败，请刷新"))

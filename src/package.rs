@@ -43,18 +43,43 @@ pub fn valid_span(span: u8) -> bool {
     matches!(span, 4 | 6 | 8 | 12)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WidgetConfigOption {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WidgetConfigField {
+    pub key: String,
+    pub label: String,
+    pub kind: String,
+    #[serde(default)]
+    pub default: String,
+    #[serde(default)]
+    pub options: Vec<WidgetConfigOption>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub id: String,
     pub element: String,
     pub query: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
     #[serde(default = "default_role")]
     pub role: Role,
     #[serde(default)]
     pub default_span: Option<u8>,
     #[serde(default)]
     pub allowed_spans: Option<Vec<u8>>,
+    #[serde(default)]
+    pub config: Vec<WidgetConfigField>,
 }
 
 impl Definition {
@@ -261,6 +286,51 @@ impl Files {
                     default_ok && allowed_ok
                 }
             };
+            let valid_title = def.title.as_deref().is_none_or(|t| {
+                !t.trim().is_empty() && t.len() <= 128 && !t.chars().any(char::is_control)
+            });
+            let valid_description = def
+                .description
+                .as_deref()
+                .is_none_or(|d| d.len() <= 256 && !d.chars().any(char::is_control));
+            let mut config_keys = HashSet::new();
+            let valid_config = def.config.len() <= 32
+                && def.config.iter().all(|field| {
+                    let base_ok = valid(&field.key)
+                        && config_keys.insert(&field.key)
+                        && !field.label.trim().is_empty()
+                        && field.label.len() <= 128
+                        && !field.label.chars().any(char::is_control);
+                    if !base_ok {
+                        return false;
+                    }
+                    match field.kind.as_str() {
+                        "select" => {
+                            let mut option_values = HashSet::new();
+                            !field.options.is_empty()
+                                && field.options.len() <= 64
+                                && field.options.iter().all(|o| {
+                                    o.value.len() <= 128
+                                        && !o.value.contains('\0')
+                                        && option_values.insert(o.value.as_str())
+                                        && !o.label.trim().is_empty()
+                                        && o.label.len() <= 128
+                                        && !o.label.chars().any(char::is_control)
+                                })
+                                && option_values.contains(field.default.as_str())
+                        }
+                        "toggle" => {
+                            matches!(field.default.as_str(), "true" | "false")
+                                && field.options.is_empty()
+                        }
+                        "text" => {
+                            field.default.len() <= 256
+                                && !field.default.contains('\0')
+                                && field.options.is_empty()
+                        }
+                        _ => false,
+                    }
+                });
             ensure!(
                 valid(&def.id)
                     && ids.insert(&def.id)
@@ -270,7 +340,10 @@ impl Files {
                     && def.element.starts_with(|c: char| c.is_ascii_lowercase())
                     && def.element == def.element.to_ascii_lowercase()
                     && elements.insert(&def.element)
-                    && valid_layout,
+                    && valid_layout
+                    && valid_title
+                    && valid_description
+                    && valid_config,
                 "invalid or duplicate widget definition"
             );
         }

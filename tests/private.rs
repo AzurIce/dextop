@@ -79,9 +79,11 @@ query = "overview"
         );
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
+    let layout_file = root.join("layout.json");
     let mut config = format!(
         r#"
 extensions = ["fixture"]
+layout_file = "{}"
 [access]
 mode = "trusted_proxy"
 socket = "{}"
@@ -90,6 +92,7 @@ proxy_uid = {}
 admins = ["{LOGIN}"]
 {grant}
 "#,
+        layout_file.display(),
         socket.display(),
         rustix::process::geteuid().as_raw()
     );
@@ -164,6 +167,8 @@ widget = "test"
         "style.css",
         "modules/fixture.js",
         "api/widgets",
+        "api/catalog",
+        "api/layout",
         data,
         "missing",
     ] {
@@ -213,6 +218,8 @@ widget = "test"
         "style.css",
         "modules/fixture.js",
         "api/widgets",
+        "api/catalog",
+        "api/layout",
         data,
         "api/data/plain/overview",
         "api/data/redirect/overview",
@@ -258,6 +265,93 @@ widget = "test"
         200
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    // PUT/DELETE /api/layout enforce admin auth + X-Dextop + strict same-origin CSRF checks
+    let valid_layout = r#"{"version":3,"desktop":{"toolbars":[],"cards":[{"id":"c1","instance":"overview","widget":"test","span":12,"title":"","config":{}}]},"mobile":{"toolbars":[],"cards":[{"id":"c1","instance":"overview","widget":"test","span":12,"title":"","config":{}}]}}"#;
+    for req in [
+        // Missing X-Dextop even with same-origin + valid origin
+        client
+            .put("http://localhost/api/layout")
+            .header(HEADER, LOGIN)
+            .header("origin", "https://example.invalid:8443")
+            .header("sec-fetch-site", "same-origin")
+            .body(valid_layout),
+        // Wrong origin with X-Dextop
+        client
+            .put("http://localhost/api/layout")
+            .header(HEADER, LOGIN)
+            .header("origin", "https://evil.invalid")
+            .header("sec-fetch-site", "same-origin")
+            .header("x-dextop", "1")
+            .body(valid_layout),
+        // sec-fetch-site: none rejected on mutation
+        client
+            .put("http://localhost/api/layout")
+            .header(HEADER, LOGIN)
+            .header("sec-fetch-site", "none")
+            .header("x-dextop", "1")
+            .body(valid_layout),
+        // sec-fetch-site: cross-site rejected
+        client
+            .put("http://localhost/api/layout")
+            .header(HEADER, LOGIN)
+            .header("sec-fetch-site", "cross-site")
+            .header("x-dextop", "1")
+            .body(valid_layout),
+        // Non-admin user rejected
+        client
+            .put("http://localhost/api/layout")
+            .header(HEADER, "other@example.invalid")
+            .header("origin", "https://example.invalid:8443")
+            .header("sec-fetch-site", "same-origin")
+            .header("x-dextop", "1")
+            .body(valid_layout),
+        // DELETE missing X-Dextop rejected
+        client
+            .delete("http://localhost/api/layout")
+            .header(HEADER, LOGIN)
+            .header("origin", "https://example.invalid:8443")
+            .header("sec-fetch-site", "same-origin"),
+    ] {
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status(), 403);
+    }
+    assert!(!layout_file.exists());
+
+    // Valid authenticated PUT persists layout.json with 0640 permissions
+    let put_ok = client
+        .put("http://localhost/api/layout")
+        .header(HEADER, LOGIN)
+        .header("origin", "https://example.invalid:8443")
+        .header("sec-fetch-site", "same-origin")
+        .header("x-dextop", "1")
+        .body(valid_layout)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_ok.status(), 200);
+    assert!(
+        put_ok
+            .text()
+            .await
+            .unwrap()
+            .contains("\"persistence\":\"server\"")
+    );
+    assert_eq!(fs::metadata(&layout_file).unwrap().mode() & 0o777, 0o640);
+
+    // Valid authenticated DELETE removes layout.json and restores seed
+    let del_ok = client
+        .delete("http://localhost/api/layout")
+        .header(HEADER, LOGIN)
+        .header("origin", "https://example.invalid:8443")
+        .header("sec-fetch-site", "same-origin")
+        .header("x-dextop", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_ok.status(), 200);
+    assert!(!layout_file.exists());
+
     child.kill().await.unwrap();
     let out = child.wait_with_output().await.unwrap();
     for log in [out.stdout, out.stderr] {
